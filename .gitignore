@@ -35,3 +35,7 @@ models/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# ─── Documentación privada (no versionada, por decisión de la autora) ─────
+README.md
+CLAUDE.md

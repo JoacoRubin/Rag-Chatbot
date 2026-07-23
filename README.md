@@ -151,3 +151,37 @@ cp .env.example .env               # y completar ANTHROPIC_API_KEY
 **Próximo paso**
 - Sprint 2 — Retrieval: script que reciba una pregunta y devuelva los 3 chunks más
   relevantes de Chroma (todavía sin llamar al LLM).
+
+### Sprint 2 — Retrieval y tuning · `2026-07-22`
+
+**Qué se hizo**
+- `query.py`: script de prueba de retrieval. Recibe una pregunta por CLI, la embebe
+  con el mismo modelo que la ingesta, y devuelve los top-N chunks de Chroma por
+  similitud. Sin LLM todavía (se valida la búsqueda antes de sumar a Claude).
+
+**Hallazgo (validación a mano)**
+- Con el modelo inicial (`all-MiniLM-L6-v2`, angloparlante) y chunks de 200 palabras,
+  la búsqueda acertó 2 de 3 preguntas en el puesto #1. La de "vacaciones" devolvió
+  primero un chunk meta/genérico; el chunk correcto quedó #2.
+- Causas identificadas: (1) el chunk con texto meta del documento contaminaba todos
+  los rankings (boilerplate genérico ≈ cercano a todo); (2) chunks grandes mezclaban
+  varias secciones y diluían la señal; (3) modelo angloparlante para contenido en español.
+
+**Tuning aplicado**
+- Modelo → `paraphrase-multilingual-MiniLM-L12-v2` (multilingüe, 384 dims).
+- Chunks → 80 palabras / 15 de solape (antes 200 / 30), para aislar un tema por chunk.
+- **Resultado: 3 de 3 preguntas correctas en el puesto #1.** El texto meta quedó
+  aislado en su propio chunk y dejó de contaminar.
+
+**Aprendizajes**
+- Las distancias NO son comparables entre modelos distintos (cada modelo tiene su
+  propia escala); solo vale el orden relativo dentro de una misma consulta.
+- El nombre del modelo está duplicado en `ingest.py` y `query.py` y DEBE coincidir.
+  En el Sprint 3, con `api/rag.py` como tercer consumidor, se extrae a un config
+  compartido (regla de tres).
+- Caveat científico: se cambiaron dos variables a la vez (modelo + chunk size); el
+  mapa de chunks sugiere que el tamaño de chunk fue la palanca dominante.
+
+**Próximo paso**
+- Sprint 3 — API con LLM: `api/main.py` (FastAPI, `POST /ask`) + `api/rag.py`
+  (retrieval + llamada a Claude). Cierre del circuito pregunta → contexto → respuesta.

@@ -30,15 +30,18 @@ CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "./chroma_db")
 # Nombre de la colección dentro de Chroma donde guardamos los vectores.
 COLLECTION_NAME = "documentos"
 
-# Modelo de embeddings. all-MiniLM-L6-v2 es chico, rápido y corre en CPU;
-# genera vectores de 384 dimensiones. Ideal para un demo local.
-EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+# Modelo de embeddings. Multilingüe (50+ idiomas, español incluido), corre en
+# CPU y genera vectores de 384 dimensiones. Se eligió multilingüe porque el
+# contenido y las preguntas son en español: un modelo angloparlante discriminaba
+# peor (ver bitácora, tuning del Sprint 2).
+EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 
 # Tamaño de los chunks, medido en PALABRAS (no en caracteres, para no cortar
 # palabras al medio). El solape hace que el final de un chunk se repita al
 # principio del siguiente, así ninguna idea queda partida entre dos fragmentos.
-CHUNK_SIZE_WORDS = 200
-CHUNK_OVERLAP_WORDS = 30
+# Chunks chicos (~1 sección c/u) para que cada embedding represente un solo tema.
+CHUNK_SIZE_WORDS = 80
+CHUNK_OVERLAP_WORDS = 15
 
 
 # ─── Lectura de documentos ────────────────────────────────────────────────────

@@ -13,8 +13,8 @@ dependencies = [
     "pypdf==6.14.2",                 # lectura de PDF
     "python-dotenv==1.2.2",          # variables desde .env
     "google-genai==2.14.0",          # LLM: Google Gemini (tier gratis)
-    "fastapi>=0.110",                # API HTTP (Sprint 3)
-    "uvicorn>=0.29",                 # servidor ASGI (Sprint 3)
+    "fastapi==0.139.2",              # API HTTP (Sprint 3)
+    "uvicorn==0.51.0",               # servidor ASGI (Sprint 3)
 ]
 
 # Paquetes importables del proyecto. `scripts/` NO es paquete: son entry points

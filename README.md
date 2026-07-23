@@ -234,3 +234,29 @@ python scripts/query.py "¿cómo hago un deploy a producción?"
 **Próximo paso**
 - Sprint 3 sobre esta base limpia: `rag/generation.py` (prompt + Gemini) y
   `api/main.py` (FastAPI `POST /ask`).
+
+### Sprint 3 — API con LLM (circuito completo) · `2026-07-23`
+
+**Qué se hizo**
+- `rag/generation.py`: recupera contexto → arma el prompt → llama a Gemini
+  (`gemini-flash-lite-latest`) → devuelve `{answer, sources}`.
+- `api/main.py`: FastAPI con `POST /ask` ({"question"} → {"answer", "sources"})
+  y `GET /health`. Swagger interactivo en `/docs`.
+- `scripts/ask.py`: preguntar al RAG por CLI (circuito completo).
+- Versiones de `fastapi`/`uvicorn` pineadas.
+
+**Grounding (la decisión clave)**
+- Instrucción de sistema estricta: responder SOLO con el contexto; si la respuesta
+  no está, decir "Esa información no está en los documentos disponibles". No inventa.
+- Verificado de punta a punta:
+  - "¿cuántos días de vacaciones?" → responde "veintiún días" (de los documentos).
+  - "¿cuánto es 4 + 8?" y "¿quién ganó el mundial 2022?" → los **rechaza**, aunque
+    el modelo sepa la respuesta. Prueba de que sólo habla de la fuente de verdad.
+- Cada respuesta incluye `sources` (trazabilidad: de qué archivo y chunk salió).
+
+**Decisión de producto**
+- Es un RAG **grounded** sobre documentos propios, NO un chatbot general. Rechazar lo
+  que no está en la fuente es el objetivo cumpliéndose, no una limitación.
+
+**Próximo paso**
+- Sprint 4 — Dockerizar la API. Sprint 5 — Deploy en Cloud Run.

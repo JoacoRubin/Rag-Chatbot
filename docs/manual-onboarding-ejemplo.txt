@@ -1,0 +1,48 @@
+Manual de Onboarding — Equipo de Datos "Nimbus" (documento de ejemplo)
+
+Este es un documento de PRUEBA para validar el pipeline de ingesta del RAG.
+No describe una empresa real; su único fin es tener hechos concretos y
+distinguibles para verificar que la búsqueda semántica recupera el fragmento
+correcto según la pregunta.
+
+1. Bienvenida y horarios
+El equipo Nimbus trabaja de forma remota con horario flexible. La franja de
+solapamiento obligatoria es de 11:00 a 16:00 (hora de Buenos Aires), pensada
+para las reuniones y el trabajo en conjunto. Fuera de esa franja cada persona
+organiza su día como prefiera. La daily standup es a las 11:15 y no dura más
+de quince minutos.
+
+2. Stack tecnológico
+El equipo trabaja principalmente en Python 3.11 para el procesamiento de datos.
+El almacenamiento analítico vive en BigQuery, la ingesta de eventos se hace con
+Pub/Sub y las transformaciones batch corren en Dataflow. Para orquestar los
+pipelines se usa Cloud Composer (Airflow administrado). El control de versiones
+es Git, alojado en GitHub, y la comunicación diaria pasa por Slack.
+
+3. Proceso de deploy
+Los despliegues a producción se hacen únicamente los martes y jueves, nunca los
+viernes, para evitar incidentes sin gente disponible el fin de semana. Todo
+cambio requiere un pull request con al menos dos aprobaciones antes de mergear a
+la rama principal. El deploy se dispara automáticamente con Cloud Build cuando el
+pull request se mergea a main. Si un deploy falla, el rollback se hace volviendo
+a la imagen anterior del contenedor en Cloud Run.
+
+4. Política de vacaciones
+Cada integrante dispone de veintiún días hábiles de vacaciones por año. Las
+vacaciones se solicitan con un mínimo de dos semanas de anticipación a través del
+sistema interno de recursos humanos. No se pueden acumular más de diez días sin
+usar de un año al siguiente. En diciembre la empresa cierra la última semana del
+año y esos días no se descuentan del saldo personal.
+
+5. Guardias y soporte
+Las guardias (on-call) rotan semanalmente entre los ingenieros senior. La persona
+de guardia debe responder a las alertas críticas en un máximo de treinta minutos.
+Las alertas llegan por PagerDuty y se registran en un canal de Slack dedicado. Una
+alerta se considera crítica cuando un pipeline de datos que alimenta un tablero
+ejecutivo lleva más de una hora caído.
+
+6. Contactos clave
+Para temas de infraestructura, el referente es el equipo de Plataforma. Para
+accesos y permisos, se abre un ticket al equipo de Seguridad. Las dudas sobre el
+modelo de datos se consultan con el equipo de Analytics Engineering, que mantiene
+la documentación de las tablas en un catálogo interno.

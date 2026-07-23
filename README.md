@@ -125,3 +125,29 @@ cp .env.example .env               # y completar ANTHROPIC_API_KEY
 
 **Próximo paso**
 - Sprint 1 — Ingesta: `ingest.py` (leer PDF/TXT → chunk → embeddings → Chroma).
+
+### Sprint 1 — Ingesta y embeddings · `2026-07-22`
+
+**Qué se hizo**
+- `ingest/ingest.py`: lee `.txt`/`.pdf` de `docs/`, los parte en chunks con solape,
+  genera embeddings con `sentence-transformers` y los persiste en Chroma.
+- `ingest/requirements.txt` con versiones **pineadas** (verificadas en Python 3.14):
+  `sentence-transformers==5.6.0`, `chromadb==1.5.9`, `pypdf==6.14.2`, `python-dotenv==1.2.2`.
+- Documento de ejemplo `docs/manual-onboarding-ejemplo.txt` (6 secciones con hechos
+  distintos, para poder validar el retrieval en el Sprint 2).
+- Corrida verificada de punta a punta: 1 documento → 3 chunks → colección `documentos`
+  en Chroma. Confirmado abriendo la base desde un cliente nuevo (no solo el log del script).
+
+**Decisiones**
+- ✅ **La apuesta por Python 3.14 salió bien.** Existe wheel nativa de `torch` para 3.14
+  (`torch-2.13.0-cp314`). El riesgo documentado en el Sprint 0 quedó descartado; NO hizo
+  falta el plan B (3.11).
+- **Chunking por palabras** (200 palabras, 30 de solape), no por caracteres, para no
+  cortar palabras al medio. El solape evita que una idea quede partida entre dos chunks.
+- **Modelo `all-MiniLM-L6-v2`**: chico, rápido, corre en CPU, embeddings de 384 dims.
+- **Rebuild limpio**: cada corrida borra y recrea la colección, así re-ejecutar no duplica.
+- IDs de chunk estables: `nombre-archivo::índice`.
+
+**Próximo paso**
+- Sprint 2 — Retrieval: script que reciba una pregunta y devuelva los 3 chunks más
+  relevantes de Chroma (todavía sin llamar al LLM).

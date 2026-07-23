@@ -1,2 +1,0 @@
-# Dependencias de la API — se completan en el Sprint 3.
-# Previstas: fastapi, uvicorn, anthropic, chromadb, sentence-transformers

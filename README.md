@@ -46,7 +46,7 @@ Versión GCP (más adelante): documentos en **Cloud Storage**, API containerizad
 | Embeddings   | `sentence-transformers` (local)    |
 | Vector store | `chromadb` (local)                 |
 | API          | `fastapi` + `uvicorn`              |
-| LLM          | Anthropic Claude API               |
+| LLM          | Google Gemini API (tier gratis)    |
 | Contenedor   | Docker                             |
 | Cloud        | GCP — Cloud Storage, Cloud Run, Cloud Build |
 
@@ -56,18 +56,27 @@ Versión GCP (más adelante): documentos en **Cloud Storage**, API containerizad
 
 ```
 .
-├── README.md            # este archivo (overview + bitácora)
-├── CLAUDE.md            # contexto y plan del proyecto
-├── .env.example         # plantilla de variables de entorno
-├── .gitignore
-├── docs/                # documentos de ejemplo para ingestar
-├── ingest/
-│   └── requirements.txt # ingest.py llega en el Sprint 1
-├── api/
-│   └── requirements.txt # main.py + rag.py llegan en el Sprint 3
-└── deploy/
-    └── gcp_commands.md   # comandos de deploy (Sprint 5)
+├── rag/                  # NÚCLEO del RAG (paquete importable)
+│   ├── config.py         #   configuración central (modelo, colección, rutas, LLM)
+│   ├── ingest.py         #   docs → chunks → embeddings → Chroma
+│   ├── retrieval.py      #   búsqueda semántica sobre Chroma
+│   └── generation.py     #   prompt + llamada a Gemini (Sprint 3)
+├── api/                  # capa de entrega HTTP
+│   └── main.py           #   FastAPI, endpoint POST /ask (Sprint 3)
+├── scripts/              # entry points de CLI
+│   ├── run_ingest.py     #   corre la ingesta
+│   └── query.py          #   prueba el retrieval (sin LLM)
+├── docs/                 # documentos de ejemplo para ingestar
+├── deploy/               # comandos de deploy en GCP (Sprint 5)
+├── pyproject.toml        # dependencias + empaquetado (pip install -e .)
+├── requirements.txt      # atajo: instala el proyecto en modo editable
+├── .env.example          # plantilla de variables de entorno
+├── README.md             # este archivo (overview + bitácora)
+└── CLAUDE.md             # contexto y plan del proyecto
 ```
+
+Cada archivo tiene **una** responsabilidad. La config vive en un solo lugar
+(`rag/config.py`) y el retrieval se reutiliza entre el script de prueba y la API.
 
 ---
 
@@ -83,11 +92,15 @@ source .venv/Scripts/activate      # Windows (Git Bash)
 # .venv\Scripts\activate           # Windows (PowerShell)
 # source .venv/bin/activate        # macOS / Linux
 
-# 3. Configurar variables de entorno
-cp .env.example .env               # y completar ANTHROPIC_API_KEY
+# 3. Instalar el proyecto (deja `rag` y `api` importables desde cualquier carpeta)
+pip install -r requirements.txt    # equivale a: pip install -e .
 
-# 4. Instalar dependencias (a partir del Sprint 1)
-# pip install -r ingest/requirements.txt
+# 4. Configurar variables de entorno
+cp .env.example .env               # y completar GEMINI_API_KEY
+
+# 5. Correr la ingesta y probar la búsqueda
+python scripts/run_ingest.py
+python scripts/query.py "¿cómo hago un deploy a producción?"
 ```
 
 ---
@@ -96,7 +109,7 @@ cp .env.example .env               # y completar ANTHROPIC_API_KEY
 
 | Variable            | Descripción                                   | Default        |
 |---------------------|-----------------------------------------------|----------------|
-| `ANTHROPIC_API_KEY` | Key de la API de Claude                       | —              |
+| `GEMINI_API_KEY`    | Key de la API de Google Gemini (tier gratis)  | —              |
 | `CHROMA_PERSIST_DIR`| Carpeta donde Chroma guarda la base vectorial | `./chroma_db`  |
 | `DOCS_DIR`          | Carpeta de documentos a ingestar              | `./docs`       |
 
@@ -183,5 +196,41 @@ cp .env.example .env               # y completar ANTHROPIC_API_KEY
   mapa de chunks sugiere que el tamaño de chunk fue la palanca dominante.
 
 **Próximo paso**
-- Sprint 3 — API con LLM: `api/main.py` (FastAPI, `POST /ask`) + `api/rag.py`
-  (retrieval + llamada a Claude). Cierre del circuito pregunta → contexto → respuesta.
+- Sprint 3 — API con LLM: `api/main.py` (FastAPI, `POST /ask`) + `rag/generation.py`
+  (retrieval + llamada al LLM). Cierre del circuito pregunta → contexto → respuesta.
+
+### Decisión — LLM: Claude → Google Gemini (tier gratis) · `2026-07-23`
+
+**Qué se decidió**
+- El LLM final pasa de Anthropic Claude (spec original) a **Google Gemini, tier gratuito**.
+- Modelo verificado funcionando: **`gemini-flash-lite-latest`** (SDK `google-genai`).
+
+**Por qué**
+- Costo cero y **sin tarjeta de crédito** (traba real con pagos internacionales).
+- A diferencia de un modelo local, el tier gratis de Gemini es **hosted**, así que se
+  puede desplegar en Cloud Run y **cualquiera prueba la demo** — sin instalar nada.
+- Ninguna API de LLM de producción es gratis; la única alternativa 100% gratis (local)
+  es la más cara y difícil de compartir. Gemini free rompe ese dilema.
+
+**Aprendizajes**
+- Los modelos con versión fija se jubilan (`gemini-2.5-flash`, `gemini-1.5-flash`) o
+  pierden el tier gratis (`gemini-2.0-flash`, cuota 0). El alias `-latest` evita eso.
+- Las distancias del retrieval no se comparan entre modelos: sólo el orden importa.
+- La arquitectura es **model-agnostic**: cambiar de LLM toca un solo módulo.
+
+### Refactor — modularización en paquete `rag/` · `2026-07-23`
+
+**Qué se hizo**
+- Reorganización a un paquete `rag/` que separa responsabilidades: `config.py`,
+  `ingest.py`, `retrieval.py` (y `generation.py` en el Sprint 3).
+- **Config centralizada** en `rag/config.py`: se elimina la duplicación del modelo,
+  la colección y las rutas que antes estaban en `ingest.py` y `query.py` (regla de tres).
+- El retrieval queda **reutilizable** (lo usan `scripts/query.py` y la futura API);
+  el modelo y la colección se cargan una sola vez (`lru_cache`).
+- `pyproject.toml` + `pip install -e .`: imports limpios entre carpetas, sin hacks de path.
+- CLI en `scripts/` (`run_ingest.py`, `query.py`); `requirements.txt` unificado.
+- Verificado: ingesta y retrieval siguen funcionando igual en la estructura nueva.
+
+**Próximo paso**
+- Sprint 3 sobre esta base limpia: `rag/generation.py` (prompt + Gemini) y
+  `api/main.py` (FastAPI `POST /ask`).

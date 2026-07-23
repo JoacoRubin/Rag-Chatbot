@@ -1,0 +1,6 @@
+# Instala el proyecto en modo editable: lee las dependencias de pyproject.toml
+# y deja los paquetes `rag` y `api` importables desde cualquier carpeta.
+#
+#   pip install -r requirements.txt
+#
+-e .

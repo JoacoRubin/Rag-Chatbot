@@ -15,7 +15,7 @@ Objetivo del proyecto (no del código): demostrar en un portfolio de búsqueda l
    - recibe una pregunta en lenguaje natural,
    - busca en la base vectorial los fragmentos más relevantes para esa pregunta (retrieval),
    - arma un prompt con la pregunta + esos fragmentos como contexto,
-   - se lo pasa a un LLM (Claude, vía Anthropic API) para que genere la respuesta final,
+   - se lo pasa a un LLM (Google Gemini, tier gratis) para que genere la respuesta final,
    - devuelve la respuesta.
 
 ## Arquitectura
@@ -42,7 +42,7 @@ Versión GCP (deploy real, más adelante en el proyecto): los documentos se sube
 | Embeddings | `sentence-transformers` | corre local, gratis, sin depender de una API externa para esta parte |
 | Vector store | `chromadb` | simple, local, sin costo — ideal para portfolio/demo |
 | API | `fastapi` + `uvicorn` | liviano, estándar de facto para APIs en Python |
-| LLM | Anthropic Claude API | genera la respuesta final usando el contexto recuperado |
+| LLM | Google Gemini API (tier gratis, `gemini-flash-lite-latest`) | genera la respuesta final usando el contexto recuperado. Se cambió de Claude a Gemini por costo cero y sin tarjeta; ver bitácora del README |
 | Contenedor | Docker | empaquetado reproducible |
 | Cloud | GCP — Cloud Storage (origen de docs), Cloud Run (deploy), Cloud Build (build de imagen) | continuidad con el stack de GCP ya conocido (Pub/Sub, BigQuery, Dataflow) |
 
@@ -77,7 +77,7 @@ Notas para quien implemente (Claude Code):
 
 ## Variables de entorno
 
-- `ANTHROPIC_API_KEY`: key de la API de Claude.
+- `GEMINI_API_KEY`: key de la API de Google Gemini (tier gratis). Se saca en https://aistudio.google.com/app/apikey (sin tarjeta).
 - `CHROMA_PERSIST_DIR`: carpeta donde Chroma guarda la base vectorial (default `./chroma_db`).
 - `DOCS_DIR`: carpeta de documentos a ingestar (default `./docs`).
 

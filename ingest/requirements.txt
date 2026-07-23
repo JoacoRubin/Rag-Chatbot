@@ -1,0 +1,2 @@
+# Dependencias de la ingesta — se completan en el Sprint 1.
+# Previstas: sentence-transformers, chromadb, pypdf

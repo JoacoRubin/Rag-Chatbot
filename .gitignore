@@ -1,0 +1,37 @@
+# ─── Python ───────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# ─── Entornos virtuales ───────────────────────────────────
+.venv/
+venv/
+env/
+ENV/
+
+# ─── Variables de entorno (NUNCA commitear secretos) ──────
+.env
+.env.local
+
+# ─── Base vectorial de Chroma (se regenera con la ingesta) ─
+chroma_db/
+*.sqlite3
+
+# ─── Modelos / cache de sentence-transformers ─────────────
+.cache/
+models/
+
+# ─── Herramientas / editores ──────────────────────────────
+.vscode/
+.idea/
+.DS_Store
+.ipynb_checkpoints/
+
+# ─── Testing / coverage ───────────────────────────────────
+.pytest_cache/
+.coverage
+htmlcov/

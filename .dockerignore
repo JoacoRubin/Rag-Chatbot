@@ -1,0 +1,49 @@
+# Todo lo que NO debe entrar a la imagen (más chica, más rápida, más segura).
+
+# Entornos virtuales locales (la imagen instala sus propias deps)
+.venv/
+venv/
+env/
+ENV/
+
+# Git y metadatos del repo
+.git/
+.gitignore
+
+# Cache de Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Base vectorial local: se REGENERA en el build con la ingesta, no la copiamos
+# (evita arrastrar una base vieja o inconsistente a la imagen)
+chroma_db/
+*.sqlite3
+
+# Cache local del modelo de embeddings (la imagen lo hornea en su propio HF_HOME)
+.hf_cache/
+.cache/
+models/
+
+# Secretos: NUNCA entran a la imagen. La key se pasa en runtime como env var.
+.env
+.env.local
+.env.example
+
+# Documentación privada y material que no es código
+README.md
+CLAUDE.md
+*.docx
+
+# Testing / herramientas / editores
+.pytest_cache/
+.coverage
+htmlcov/
+.vscode/
+.idea/
+.DS_Store
+.ipynb_checkpoints/

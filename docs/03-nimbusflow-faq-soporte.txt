@@ -1,0 +1,84 @@
+NIMBUSFLOW — PREGUNTAS FRECUENTES DE SOPORTE
+Centro de Ayuda — enero 2026
+
+===============================================================================
+GENERAL
+===============================================================================
+
+P: ¿Qué diferencia hay entre /search y /ask?
+R: /search hace solo búsqueda semántica: te devuelve los fragmentos más
+relevantes de tu colección, sin pasar por un modelo de lenguaje. /ask hace el
+RAG completo: recupera esos fragmentos y además genera una respuesta redactada
+con un LLM, citando las fuentes. Usá /search cuando querés depurar qué está
+recuperando el sistema, y /ask cuando querés una respuesta final para el usuario.
+
+P: ¿NimbusFlow inventa respuestas?
+R: No debería. El sistema está diseñado para responder únicamente en base al
+contexto recuperado de tu colección (respuesta "grounded"). Si la información no
+está en tus documentos, la respuesta esperada es que el modelo indique que no
+tiene datos suficientes, en lugar de inventar. Si notás que inventa, revisá que
+el retrieval esté trayendo los fragmentos correctos con /search.
+
+===============================================================================
+INGESTA
+===============================================================================
+
+P: ¿Qué formatos de documento puedo ingestar?
+R: Actualmente PDF y texto plano (.txt). El soporte para .docx y HTML está en el
+roadmap para el segundo trimestre de 2026.
+
+P: Subí un documento nuevo pero /ask no lo encuentra. ¿Por qué?
+R: Lo más probable es que no hayas vuelto a correr la ingesta después de agregar
+el documento. La colección solo contiene lo que se ingestó; agregar un archivo al
+origen no lo indexa automáticamente. Corré de nuevo la ingesta sobre la colección
+y volvé a probar.
+
+P: Ingesté el mismo documento dos veces. ¿Se duplicó?
+R: Depende de cómo esté configurada tu colección. Por defecto, una reingesta
+reconstruye la colección desde cero, así que no hay duplicados. Si activaste el
+modo "append", sí se pueden acumular chunks repetidos; en ese caso conviene
+limpiar la colección antes de reingestar.
+
+P: Mi PDF se ingesta pero las respuestas salen raras o incompletas.
+R: Suele pasar con PDFs escaneados (imágenes) de los que no se puede extraer
+texto, o con PDFs de maquetación compleja (columnas, tablas). NimbusFlow extrae
+texto, no hace OCR. Si tu PDF es una imagen escaneada, pasalo primero por un OCR
+o convertilo a texto antes de ingestar.
+
+===============================================================================
+CALIDAD DE LAS RESPUESTAS
+===============================================================================
+
+P: Las respuestas traen información de un tema que no era el que pregunté.
+R: Es un síntoma de que tu colección mezcla dominios muy distintos. La búsqueda
+semántica puede traer fragmentos de un tema equivocado si se "parecen" a la
+pregunta. La recomendación es mantener cada colección acotada a un dominio
+coherente, en lugar de mezclar temas dispares en una sola.
+
+P: ¿Cómo mejoro la precisión del retrieval?
+R: Tres palancas: (1) ajustar el tamaño de chunk según el tipo de documento,
+(2) mantener la colección enfocada en un dominio, y (3) verificar con /search qué
+fragmentos se recuperan antes de culpar al LLM. En el 80% de los casos, una
+respuesta mala es un problema de retrieval, no de generación.
+
+===============================================================================
+CUENTA Y FACTURACIÓN
+===============================================================================
+
+P: ¿Qué pasa si supero mi cuota diaria de /ask?
+R: En los planes pagos, las llamadas excedentes se cobran por uso. En el plan
+Free, se rechazan con un error 429 hasta el reinicio de la cuota al día
+siguiente.
+
+P: ¿Puedo cambiar de plan en cualquier momento?
+R: Sí. El upgrade es inmediato. El downgrade se aplica al inicio del siguiente
+período de facturación, siempre que tu uso quepa dentro de los límites del plan
+menor.
+
+===============================================================================
+CONTACTO
+===============================================================================
+
+Si tu problema no está acá, abrí un ticket desde el panel web (Ayuda > Nuevo
+ticket) o escribí a soporte@nimbusflow.example. Incluí siempre el request-id de
+la llamada que falló: acelera muchísimo el diagnóstico.

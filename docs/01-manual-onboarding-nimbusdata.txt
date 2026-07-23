@@ -1,0 +1,99 @@
+MANUAL DE ONBOARDING — NIMBUSDATA S.A.
+Versión 3.2 — Vigente desde enero 2026
+Departamento de People & Culture
+
+===============================================================================
+1. BIENVENIDA
+===============================================================================
+
+Bienvenido/a a NimbusData. Somos una empresa de Data & AI Engineering fundada
+en 2021 en Buenos Aires, con equipos distribuidos en Argentina, España y México.
+Nuestra misión es ayudar a las empresas a mover sus datos desde el origen hasta
+formatos consultables por inteligencia artificial, de forma confiable y
+reproducible.
+
+Este manual reúne todo lo que necesitás saber en tus primeras semanas: cómo
+funciona la empresa, tus beneficios, las políticas internas y a quién recurrir
+ante cada duda. Guardalo, porque es la fuente oficial de verdad sobre estos
+temas.
+
+===============================================================================
+2. PRIMER DÍA Y PRIMERA SEMANA
+===============================================================================
+
+En tu primer día vas a recibir tu notebook corporativa (MacBook Pro o ThinkPad,
+según preferencia indicada en la oferta) y tus accesos a las herramientas
+internas. El alta de accesos la gestiona el equipo de IT y demora como máximo
+24 horas hábiles.
+
+Durante tu primera semana vas a tener asignado un "buddy": un compañero del
+equipo con más antigüedad que te acompaña, responde tus dudas y te presenta al
+resto de la gente. El buddy no es tu jefe ni te evalúa; su único rol es que tu
+aterrizaje sea suave.
+
+La primera semana no se espera que produzcas nada. Se espera que leas
+documentación, hagas preguntas y entiendas cómo trabajamos. Correr antes de
+caminar acá no está bien visto.
+
+===============================================================================
+3. MODALIDAD DE TRABAJO
+===============================================================================
+
+NimbusData es una empresa remote-first. Esto significa que trabajás desde donde
+quieras dentro de tu país de contratación. No exigimos presencialidad, pero sí
+sostenemos dos rituales:
+
+- Daily sincrónico de 15 minutos a las 10:00 (hora de tu zona), por equipo.
+- Un encuentro presencial trimestral por ciudad, optativo pero recomendado,
+  con los gastos de traslado cubiertos por la empresa.
+
+El horario es flexible: importa el resultado y la disponibilidad en las franjas
+de colaboración (11:00 a 16:00 de tu zona), no la cantidad de horas frente a la
+pantalla. Registrás tu jornada en el sistema interno "NimbusPeople".
+
+===============================================================================
+4. VACACIONES Y LICENCIAS
+===============================================================================
+
+Todo el personal de NimbusData cuenta con 21 días hábiles de vacaciones al año,
+independientemente de la antigüedad. A partir del quinto año en la empresa, se
+suman 5 días adicionales por año, hasta un tope de 31 días.
+
+Las vacaciones se solicitan con un mínimo de 15 días corridos de anticipación a
+través de NimbusPeople, y las aprueba tu líder directo. No se permite acumular
+más de 10 días sin usar de un año al siguiente: lo que exceda ese tope se pierde
+el 31 de marzo del año posterior.
+
+Licencias especiales:
+- Nacimiento o adopción: 90 días corridos para la persona gestante, 30 días
+  corridos para la persona no gestante, sin distinción de género.
+- Mudanza: 2 días hábiles por año.
+- Estudio (exámenes): hasta 10 días hábiles por año, con comprobante.
+- Duelo familiar directo: 5 días corridos.
+
+===============================================================================
+5. BENEFICIOS
+===============================================================================
+
+- Cobertura médica premium para el titular y su grupo familiar directo.
+- Presupuesto anual de capacitación de USD 1.500 por persona, aplicable a
+  cursos, certificaciones, libros o conferencias. Se solicita a People & Culture
+  y se aprueba si guarda relación con tu rol o tu plan de carrera.
+- Un día libre en tu cumpleaños.
+- Bono anual por desempeño, atado a los objetivos trimestrales (OKRs).
+- Descuento del 100% en el uso de la plataforma NimbusFlow para proyectos
+  personales, hasta el plan Growth.
+
+===============================================================================
+6. A QUIÉN RECURRIR
+===============================================================================
+
+- Dudas de accesos, hardware o software: equipo de IT, canal #it-soporte.
+- Dudas de sueldo, beneficios o licencias: People & Culture, canal #people.
+- Dudas técnicas del producto: tu líder de equipo o el canal #ing-nimbusflow.
+- Situaciones de conflicto o incomodidad: podés escribir de forma confidencial
+  a la casilla people-confidencial@nimbusdata.example, que lee únicamente la
+  responsable de People & Culture.
+
+Recordá: preguntar no es una debilidad, es la forma más rápida de aprender. En
+NimbusData valoramos a quien entiende los fundamentos antes de tocar el código.

@@ -29,6 +29,12 @@ def _resolver(ruta: str) -> Path:
 DOCS_DIR = _resolver(os.getenv("DOCS_DIR", "docs"))
 CHROMA_PERSIST_DIR = str(_resolver(os.getenv("CHROMA_PERSIST_DIR", "chroma_db")))
 
+# Origen de documentos (Camino B — Cloud Storage). Si GCS_BUCKET tiene valor,
+# la ingesta lee los documentos de ese bucket; si está vacío, lee de DOCS_DIR
+# (local). Así se desarrolla gratis en local y se usa el bucket en el deploy,
+# sin cambiar una línea de código: solo cambia una variable de entorno.
+GCS_BUCKET = os.getenv("GCS_BUCKET", "").strip()
+
 # ─── Base vectorial ───────────────────────────────────────────────────────────
 COLLECTION_NAME = "documentos"
 
@@ -40,6 +46,13 @@ EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 # ─── Chunking ─────────────────────────────────────────────────────────────────
 CHUNK_SIZE_WORDS = 80
 CHUNK_OVERLAP_WORDS = 15
+
+# ─── Retrieval ────────────────────────────────────────────────────────────────
+# Cuántos chunks trae la búsqueda semántica por pregunta. Es el balance entre
+# cobertura y ruido: pocos chunks pierden contexto (una pregunta multi-tema puede
+# quedar incompleta), demasiados meten fragmentos irrelevantes que confunden al
+# LLM y gastan tokens. 5 es el punto medio recomendado (ver whitepaper del corpus).
+RETRIEVAL_N_RESULTS = 5
 
 # ─── LLM (Google Gemini, tier gratis) ─────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")

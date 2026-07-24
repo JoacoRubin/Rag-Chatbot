@@ -19,12 +19,16 @@ def read_txt(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _extraer_pdf(reader) -> str:
+    """Une el texto de todas las páginas de un PDF ya abierto (disco o memoria)."""
+    return "\n".join((page.extract_text() or "") for page in reader.pages)
+
+
 def read_pdf(path: Path) -> str:
-    """Extrae el texto de todas las páginas de un PDF."""
+    """Extrae el texto de todas las páginas de un PDF en disco."""
     from pypdf import PdfReader
 
-    reader = PdfReader(str(path))
-    return "\n".join((page.extract_text() or "") for page in reader.pages)
+    return _extraer_pdf(PdfReader(str(path)))
 
 
 def load_documents(docs_dir: Path) -> list[tuple[str, str]]:
@@ -58,31 +62,97 @@ def load_documents(docs_dir: Path) -> list[tuple[str, str]]:
     return documentos
 
 
+def load_documents_gcs(bucket_name: str) -> list[tuple[str, str]]:
+    """
+    Lee todos los .txt y .pdf de un bucket de Cloud Storage → (nombre, texto).
+
+    Mismo contrato que load_documents(), pero el origen es un bucket en vez de
+    una carpeta local. Usa las credenciales por defecto del entorno (ADC): en
+    local, `gcloud auth application-default login`; en Cloud Run/Build, la
+    service account del servicio. Si un archivo falla, avisa y sigue.
+    """
+    import io
+
+    from google.cloud import storage
+    from pypdf import PdfReader
+
+    client = storage.Client()
+    blobs = sorted(client.list_blobs(bucket_name), key=lambda b: b.name)
+
+    documentos = []
+    for blob in blobs:
+        suffix = Path(blob.name).suffix.lower()
+        try:
+            if suffix == ".txt":
+                texto = blob.download_as_text(encoding="utf-8")
+            elif suffix == ".pdf":
+                texto = _extraer_pdf(PdfReader(io.BytesIO(blob.download_as_bytes())))
+            else:
+                continue
+
+            if texto.strip():
+                documentos.append((blob.name, texto))
+                print(f"  [ok] leído de GCS: {blob.name} ({len(texto)} caracteres)")
+            else:
+                print(f"  [aviso] vacío o sin texto extraíble, se omite: {blob.name}")
+        except Exception as e:
+            print(f"  [aviso] no se pudo leer {blob.name}: {e}")
+
+    return documentos
+
+
 # ─── Chunking ─────────────────────────────────────────────────────────────────
 def chunk_text(texto: str, chunk_size: int, overlap: int) -> list[str]:
     """
-    Divide un texto en chunks de `chunk_size` palabras con `overlap` de solape.
+    Divide un texto en chunks de ~`chunk_size` palabras SIN cortar líneas.
 
-    El solape hace que el final de un chunk se repita al principio del siguiente,
-    así ninguna idea queda partida entre dos fragmentos.
+    Acumula líneas COMPLETAS hasta acercarse al límite; cuando la línea siguiente
+    ya no entra, cierra el chunk. Así una línea como "- Plan Free: 1 proyecto..."
+    nunca queda partida entre dos fragmentos (el chunking por palabras planas sí
+    la partía, y el LLM terminaba respondiendo con información incompleta).
+
+    El solape se mantiene arrastrando las últimas `overlap` palabras del chunk
+    anterior al principio del siguiente, para no perder continuidad.
+
+    Nota: si una sola línea ya supera `chunk_size`, se deja entera igual — se
+    prefiere un chunk algo más grande antes que partir la información.
     """
-    palabras = texto.split()
-    if not palabras:
+    lineas = [ln.strip() for ln in texto.splitlines() if ln.strip()]
+    if not lineas:
         return []
 
-    paso = chunk_size - overlap
-    chunks = []
-    for inicio in range(0, len(palabras), paso):
-        chunks.append(" ".join(palabras[inicio:inicio + chunk_size]))
-        if inicio + chunk_size >= len(palabras):
-            break
+    chunks: list[str] = []
+    actual: list[str] = []   # líneas del chunk que se está armando
+    conteo = 0               # palabras acumuladas en `actual`
+
+    for linea in lineas:
+        n_palabras = len(linea.split())
+        # Si sumar esta línea excede el tamaño y ya hay contenido, cerramos el
+        # chunk actual antes de agregarla (nunca partimos la línea).
+        if conteo + n_palabras > chunk_size and actual:
+            chunks.append("\n".join(actual))
+            solape = " ".join("\n".join(actual).split()[-overlap:]) if overlap else ""
+            actual = [solape] if solape else []
+            conteo = len(solape.split())
+        actual.append(linea)
+        conteo += n_palabras
+
+    if actual:
+        chunks.append("\n".join(actual))
     return chunks
 
 
 # ─── Ingesta principal ────────────────────────────────────────────────────────
 def main() -> None:
-    print(f"Leyendo documentos de: {config.DOCS_DIR}")
-    documentos = load_documents(config.DOCS_DIR)
+    # Selector de origen (diseño flexible): bucket si GCS_BUCKET está seteado,
+    # carpeta local si no. El resto del pipeline (chunking, embeddings, Chroma)
+    # es idéntico venga de donde venga el documento.
+    if config.GCS_BUCKET:
+        print(f"Leyendo documentos de Cloud Storage: gs://{config.GCS_BUCKET}")
+        documentos = load_documents_gcs(config.GCS_BUCKET)
+    else:
+        print(f"Leyendo documentos de: {config.DOCS_DIR}")
+        documentos = load_documents(config.DOCS_DIR)
 
     if not documentos:
         sys.exit(

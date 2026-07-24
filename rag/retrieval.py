@@ -32,7 +32,7 @@ def _coleccion():
         )
 
 
-def search(pregunta: str, n_resultados: int = 3) -> list[dict]:
+def search(pregunta: str, n_resultados: int = config.RETRIEVAL_N_RESULTS) -> list[dict]:
     """
     Devuelve los `n_resultados` chunks más cercanos a `pregunta`.
 

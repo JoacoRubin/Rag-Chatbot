@@ -1,0 +1,46 @@
+# .gcloudignore — qué NO subir a Cloud Build al hacer `gcloud run deploy --source`.
+#
+# IMPORTANTE: si este archivo existe, gcloud lo usa EN LUGAR de .gitignore. Como
+# el .gitignore ignora chroma_db/ (no se versiona), SIN este archivo gcloud no
+# subía la base y el `COPY chroma_db/` del Dockerfile fallaba en la nube. Acá
+# excluimos lo pesado/secreto PERO dejamos subir chroma_db/.
+
+# Git
+.git/
+.gitignore
+
+# Entornos y cache de Python (pesados; la imagen instala sus propias deps)
+.venv/
+venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+
+# Cache local del modelo de embeddings (la imagen lo hornea aparte)
+.hf_cache/
+.cache/
+models/
+
+# Secretos: NUNCA suben
+.env
+.env.local
+.env.example
+
+# Documentación privada / material que no es código
+README.md
+CLAUDE.md
+*.docx
+
+# Editores
+.vscode/
+.idea/
+.DS_Store
+
+# NOTA: chroma_db/ NO se ignora a propósito — tiene que subir para que el
+# Dockerfile la copie a la imagen (ingesta desacoplada).

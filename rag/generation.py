@@ -40,7 +40,7 @@ def _armar_contexto(chunks: list[dict]) -> str:
     return "\n\n".join(f"[Fuente: {c['fuente']}]\n{c['texto']}" for c in chunks)
 
 
-def answer(pregunta: str, n_resultados: int = 3) -> dict:
+def answer(pregunta: str, n_resultados: int = config.RETRIEVAL_N_RESULTS) -> dict:
     """
     Responde `pregunta` usando SOLO el contexto recuperado de los documentos.
 

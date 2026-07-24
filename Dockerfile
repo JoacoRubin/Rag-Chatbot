@@ -1,21 +1,22 @@
 # ==============================================================================
 # Dockerfile — API RAG (FastAPI + Chroma + sentence-transformers + Gemini)
 #
-# Estrategia: imagen autocontenida. El modelo de embeddings y la base vectorial
-# quedan HORNEADOS dentro de la imagen durante el build, así el contenedor
-# arranca sin depender de internet ni de un volumen externo. Pensado para correr
-# en Cloud Run (Sprint 5), donde el disco es efímero y el arranque debe ser ágil.
+# Estrategia: imagen autocontenida con INGESTA DESACOPLADA. El modelo de
+# embeddings se hornea en el build; la base vectorial (chroma_db) se construye
+# APARTE —corriendo la ingesta, que lee los documentos de Cloud Storage— y se
+# copia ya generada. Así el build no necesita credenciales de GCS, queda más
+# rápido y barato, y refleja un patrón real: el pipeline de datos separado del
+# deploy. Pensado para Cloud Run (disco efímero, arranque ágil).
 # ==============================================================================
 
-# Python 3.11 slim: liviano y con wheels estables en Linux. Usamos 3.11 (no la
-# 3.14 de la máquina local) para no pelear con wheels de torch/chromadb.
+# Python 3.11 slim: liviano y con wheels estables en Linux.
 FROM python:3.11-slim
 
-# PYTHONUNBUFFERED  -> los logs salen en tiempo real (clave para ver logs en Cloud Run)
+# PYTHONUNBUFFERED  -> logs en tiempo real (para ver logs en Cloud Run)
 # PYTHONDONTWRITEBYTECODE -> no genera .pyc, imagen más limpia
 # PIP_NO_CACHE_DIR  -> pip no guarda su cache, imagen más chica
-# HF_HOME           -> ruta FIJA donde se cachea el modelo de embeddings, para
-#                      que el build lo hornee y el runtime lo lea del mismo lugar
+# HF_HOME           -> ruta FIJA donde se hornea el modelo de embeddings, para
+#                      que el build lo deje cacheado y el runtime lo lea de ahí
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -24,38 +25,32 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # ─── 1) torch CPU-only ────────────────────────────────────────────────────────
-# torch es, de lejos, la dependencia más pesada. La versión por defecto trae
-# librerías de CUDA (GPU) que NO sirven en Cloud Run (no hay GPU) e inflan la
-# imagen ~1.5 GB. Instalamos la variante CPU desde el índice oficial de PyTorch.
-# Va en su propia capa: mientras no cambie, Docker la cachea entre builds.
+# La dependencia más pesada. La versión por defecto trae CUDA (GPU), inútil en
+# Cloud Run e infla ~1.5 GB. La CPU va en su propia capa: Docker la cachea.
 RUN pip install torch --index-url https://download.pytorch.org/whl/cpu
 
 # ─── 2) Código + dependencias ─────────────────────────────────────────────────
-# Copiamos el proyecto e instalamos en modo editable (-e), igual que en local.
-# Es intencional: config.py resuelve las rutas (docs/, chroma_db/) contra la
-# raíz del paquete; el modo editable mantiene esa raíz en /app y los paths
-# siguen funcionando idénticos a como corren en tu máquina.
+# Solo lo que sirve en runtime: el paquete rag/ y la API. La ingesta (scripts/)
+# y los documentos (docs/) NO viajan a la imagen — la base ya viene construida.
 COPY pyproject.toml ./
 COPY rag/ ./rag/
 COPY api/ ./api/
-COPY scripts/ ./scripts/
-COPY docs/ ./docs/
 RUN pip install -e .
 
-# ─── 3) Hornear la base vectorial ─────────────────────────────────────────────
-# Corremos la ingesta EN EL BUILD. Esto hace dos cosas de una: descarga y cachea
-# el modelo de embeddings en HF_HOME, y genera chroma_db/ con los documentos de
-# docs/. La ingesta NO usa el LLM, así que no necesita GEMINI_API_KEY acá.
-RUN python scripts/run_ingest.py
+# ─── 3) Hornear el modelo de embeddings ───────────────────────────────────────
+# Antes lo cacheaba la ingesta al correr en el build. Como ahora la ingesta va
+# por fuera, descargamos el modelo explícitamente para que quede en HF_HOME y el
+# runtime no tenga que bajarlo (sería lento y dependería de red en Cloud Run).
+RUN python -c "from rag import config; from sentence_transformers import SentenceTransformer; SentenceTransformer(config.EMBEDDING_MODEL)"
 
-# ─── 4) Arranque ──────────────────────────────────────────────────────────────
-# Cloud Run inyecta el puerto en la variable $PORT (default 8080). host 0.0.0.0
-# para aceptar conexiones desde fuera del contenedor.
-#
-# Forma JSON (exec form) para que las señales del sistema (SIGTERM que Cloud Run
-# manda al apagar) lleguen directo a uvicorn y haga un shutdown ordenado. Como la
-# exec form NO expande variables, envolvemos en `sh -c`; el `exec` hace que
-# uvicorn REEMPLACE al shell y reciba la señal él mismo (sin exec, uvicorn queda
-# como hijo del shell y nunca se entera del SIGTERM).
+# ─── 4) Copiar la base vectorial YA generada ──────────────────────────────────
+# Ingesta desacoplada: la base se construye afuera (leyendo de Cloud Storage) y
+# acá solo se empaqueta el artefacto. El bucket es la fuente de verdad de los
+# documentos; esta imagen empaqueta el resultado de haberlos ingestado.
+COPY chroma_db/ ./chroma_db/
+
+# ─── 5) Arranque ──────────────────────────────────────────────────────────────
+# Cloud Run inyecta el puerto en $PORT (default 8080). Forma JSON (exec form) con
+# `exec` para que uvicorn reciba SIGTERM directo y haga shutdown ordenado.
 EXPOSE 8080
 CMD ["sh", "-c", "exec uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8080}"]

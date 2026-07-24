@@ -19,10 +19,9 @@ __pycache__/
 build/
 dist/
 
-# Base vectorial local: se REGENERA en el build con la ingesta, no la copiamos
-# (evita arrastrar una base vieja o inconsistente a la imagen)
-chroma_db/
-*.sqlite3
+# NOTA: chroma_db/ SÍ entra a la imagen a propósito (ingesta desacoplada): la
+# base se genera afuera leyendo de Cloud Storage y se empaqueta ya construida.
+# Por eso acá NO se ignora.
 
 # Cache local del modelo de embeddings (la imagen lo hornea en su propio HF_HOME)
 .hf_cache/

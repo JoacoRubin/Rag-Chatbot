@@ -37,5 +37,7 @@ models/
 htmlcov/
 
 # ─── Documentación privada (no versionada, por decisión de la autora) ─────
-README.md
+# README.md AHORA sí se versiona (es público, portfolio). Privados:
 CLAUDE.md
+BITACORA.md
+proyecto_rag_sprints.docx

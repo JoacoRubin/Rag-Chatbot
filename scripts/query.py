@@ -10,7 +10,7 @@ Uso:
 """
 import sys
 
-from rag import retrieval
+from rag import config, retrieval
 
 
 def main() -> None:
@@ -18,7 +18,7 @@ def main() -> None:
         sys.exit('Uso: python scripts/query.py "tu pregunta" [n_resultados]')
 
     pregunta = sys.argv[1]
-    n = int(sys.argv[2]) if len(sys.argv) > 2 else 3
+    n = int(sys.argv[2]) if len(sys.argv) > 2 else config.RETRIEVAL_N_RESULTS
 
     print(f'Pregunta: "{pregunta}"\n')
     resultados = retrieval.search(pregunta, n)

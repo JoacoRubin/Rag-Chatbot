@@ -1,13 +1,26 @@
 """
-retrieval.py — Búsqueda semántica sobre la base vectorial de Chroma.
+retrieval.py — Búsqueda HÍBRIDA (semántica + léxica) sobre la colección de Chroma.
 
-Reutilizable: lo usan el script de prueba (scripts/query.py) y la generación
-(generation.py). El modelo y la colección se cargan una sola vez (lru_cache),
-clave para que la API no los recargue en cada pregunta.
+Combina dos señales que se complementan:
+  - Semántica (embeddings + coseno): entiende el SIGNIFICADO, tolera sinónimos.
+  - Léxica (BM25): matchea PALABRAS EXACTAS — nombres/códigos de producto,
+    números de modelo — donde la semántica sola falla.
+
+Se fusionan con Reciprocal Rank Fusion (RRF): combina por RANGO, no por score
+crudo, así no hay que normalizar magnitudes incompatibles (BM25 vs coseno).
+Después, MMR reordena por diversidad. Todo cacheado (lru_cache) para no recargar
+modelo/colección/índice en cada pregunta.
+
+Nota de escala: a nivel portfolio (cientos de chunks) cargar toda la colección en
+memoria y rankearla en Python es barato y da control total. A gran escala
+convendría empujar el hybrid al vector store (o un índice BM25 dedicado).
 """
+import re
 from functools import lru_cache
 
 import chromadb
+import numpy as np
+from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
 
 from . import config
@@ -32,16 +45,121 @@ def _coleccion():
         )
 
 
+@lru_cache(maxsize=1)
+def _corpus() -> dict:
+    """
+    Trae TODA la colección una sola vez: ids, textos, embeddings y metadatas.
+
+    Es la base compartida del hybrid search: el semántico usa los embeddings y el
+    léxico (BM25) usa los textos. Cachear evita releer Chroma en cada pregunta.
+    """
+    data = _coleccion().get(include=["documents", "embeddings", "metadatas"])
+    return {
+        "ids": data["ids"],
+        "docs": data["documents"],
+        "embs": [np.asarray(e, dtype=float) for e in data["embeddings"]],
+        "metas": data["metadatas"],
+    }
+
+
+def _tokenizar(texto: str) -> list[str]:
+    """Tokenización simple para BM25: minúsculas + palabras (letras/números)."""
+    return re.findall(r"\w+", texto.lower())
+
+
+@lru_cache(maxsize=1)
+def _bm25() -> BM25Okapi:
+    """Índice BM25 construido una sola vez sobre los textos de la colección."""
+    return BM25Okapi([_tokenizar(d) for d in _corpus()["docs"]])
+
+
+def _ranking_por_score(scores, descendente: bool = True) -> list[int]:
+    """Devuelve los índices ordenados por su score."""
+    return sorted(range(len(scores)), key=lambda i: scores[i], reverse=descendente)
+
+
+def _rrf(rankings: list[list[int]], k: int = 60) -> dict[int, float]:
+    """
+    Reciprocal Rank Fusion: fusiona varias listas rankeadas (de índices) en un
+    único score por índice. Usa el RANGO (posición), no el score crudo — por eso
+    combina BM25 y coseno sin normalizar. `k` amortigua el peso de los primeros
+    puestos (60 es el valor clásico del paper).
+    """
+    scores: dict[int, float] = {}
+    for ranking in rankings:
+        for rango, idx in enumerate(ranking):
+            scores[idx] = scores.get(idx, 0.0) + 1.0 / (k + rango)
+    return scores
+
+
 def search(pregunta: str, n_resultados: int = config.RETRIEVAL_N_RESULTS) -> list[dict]:
     """
-    Devuelve los `n_resultados` chunks más cercanos a `pregunta`.
+    Devuelve los `n_resultados` chunks más relevantes y DIVERSOS para `pregunta`,
+    combinando búsqueda semántica y léxica (BM25) vía RRF, y reordenando con MMR.
 
-    Cada resultado es un dict: {texto, fuente, chunk, distancia}.
-    La pregunta se embebe con el MISMO modelo que la ingesta (ver config).
+    Cada resultado: {texto, fuente, chunk, distancia, similitud}. `similitud` es
+    el coseno (0..1) con la pregunta; lo usa el umbral de relevancia y el panel
+    de transparencia del frontend.
     """
-    embedding = _modelo().encode(pregunta).tolist()
-    r = _coleccion().query(query_embeddings=[embedding], n_results=n_resultados)
+    corpus = _corpus()
+    n_total = len(corpus["ids"])
+    if n_total == 0:
+        return []
+
+    q_emb = np.asarray(_modelo().encode(pregunta), dtype=float)
+
+    # Señal semántica: coseno de la pregunta contra cada chunk.
+    sim = [_cos(q_emb, e) for e in corpus["embs"]]
+    rank_sem = _ranking_por_score(sim, descendente=True)
+
+    # Señal léxica: BM25 (keywords exactas).
+    bm_scores = _bm25().get_scores(_tokenizar(pregunta))
+    rank_lex = _ranking_por_score(list(bm_scores), descendente=True)
+
+    # Fusión híbrida → pool de candidatos (más grande que N para que MMR diversifique).
+    fusion = _rrf([rank_sem, rank_lex])
+    n_pool = min(max(n_resultados * config.MMR_POOL_FACTOR, n_resultados), n_total)
+    candidatos = sorted(fusion, key=lambda i: fusion[i], reverse=True)[:n_pool]
+
+    # MMR sobre los candidatos para penalizar redundancia (diversidad de temas).
+    embs_cand = [corpus["embs"][i] for i in candidatos]
+    elegidos = [candidatos[j] for j in _mmr(q_emb, embs_cand, n_resultados, config.MMR_LAMBDA)]
+
     return [
-        {"texto": doc, "fuente": meta["fuente"], "chunk": meta["chunk"], "distancia": dist}
-        for doc, meta, dist in zip(r["documents"][0], r["metadatas"][0], r["distances"][0])
+        {
+            "texto": corpus["docs"][i],
+            "fuente": corpus["metas"][i]["fuente"],
+            "chunk": corpus["metas"][i]["chunk"],
+            "seccion": corpus["metas"][i].get("seccion", ""),
+            "distancia": 1.0 - sim[i],   # distancia coseno (compat con el frontend)
+            "similitud": sim[i],
+        }
+        for i in elegidos
     ]
+
+
+def _cos(a, b) -> float:
+    """Similitud coseno entre dos vectores."""
+    return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-10))
+
+
+def _mmr(query_emb, doc_embs: list, n: int, lambda_: float) -> list[int]:
+    """
+    Maximal Marginal Relevance: elige `n` índices balanceando relevancia a la
+    query (peso `lambda_`) contra la redundancia respecto de lo ya elegido.
+    """
+    sim_q = [_cos(query_emb, d) for d in doc_embs]
+    elegidos: list[int] = []
+    restantes = list(range(len(doc_embs)))
+
+    while restantes and len(elegidos) < n:
+        if not elegidos:
+            mejor = max(restantes, key=lambda i: sim_q[i])
+        else:
+            def score(i: int) -> float:
+                redundancia = max(_cos(doc_embs[i], doc_embs[j]) for j in elegidos)
+                return lambda_ * sim_q[i] - (1 - lambda_) * redundancia
+            mejor = max(restantes, key=score)
+        elegidos.append(mejor)
+        restantes.remove(mejor)
+    return elegidos

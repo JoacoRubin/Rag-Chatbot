@@ -10,15 +10,27 @@ requires-python = ">=3.11"
 dependencies = [
     "sentence-transformers==5.6.0",  # embeddings locales (trae torch)
     "chromadb==1.5.9",               # base vectorial local
+    "rank-bm25>=0.2.2",              # búsqueda léxica (BM25) para el hybrid search
     "pypdf==6.14.2",                 # lectura de PDF
     "google-cloud-storage>=2.18",    # leer documentos desde Cloud Storage (Camino B)
+    "google-cloud-firestore>=2.16",  # rate limiting distribuido opcional (Tier 3.7)
     "python-dotenv==1.2.2",          # variables desde .env
     "google-genai==2.14.0",          # LLM: Google Gemini (tier gratis)
     "fastapi==0.139.2",              # API HTTP (Sprint 3)
     "uvicorn==0.51.0",               # servidor ASGI (Sprint 3)
 ]
 
+# Dependencias solo de desarrollo (no van al deploy). Se instalan con:
+#   pip install -e ".[dev]"
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
 # Paquetes importables del proyecto. `scripts/` NO es paquete: son entry points
 # que se corren directo (python scripts/xxx.py) e importan `rag`.
 [tool.setuptools]
 packages = ["rag", "api"]
+
+# Config de pytest: los tests viven en tests/, salida compacta.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

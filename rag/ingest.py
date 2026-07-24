@@ -7,10 +7,14 @@ Lee todos los documentos de config.DOCS_DIR, los divide en fragmentos con solape
 genera un embedding por chunk con sentence-transformers y los persiste en una
 colección de Chroma en disco. No debe fallar en silencio.
 """
+import re
 import sys
 from pathlib import Path
 
 from . import config
+
+# Una línea de solo '=' es una regla que envuelve un título de sección.
+_REGLA = re.compile(r"^=+$")
 
 
 # ─── Lectura de documentos ────────────────────────────────────────────────────
@@ -142,6 +146,118 @@ def chunk_text(texto: str, chunk_size: int, overlap: int) -> list[str]:
     return chunks
 
 
+def _bloques(texto: str) -> list[str]:
+    """
+    Divide el texto en BLOQUES: grupos de líneas separados por líneas en blanco.
+
+    Un bloque es una unidad semántica (un párrafo, una entrada P:/R: del FAQ, un
+    ítem de lista con su encabezado). Las líneas en blanco son la señal natural de
+    "acá termina un tema y empieza otro".
+    """
+    bloques: list[str] = []
+    actual: list[str] = []
+    for linea in texto.splitlines():
+        if linea.strip():
+            actual.append(linea.strip())
+        elif actual:
+            bloques.append("\n".join(actual))
+            actual = []
+    if actual:
+        bloques.append("\n".join(actual))
+    return bloques
+
+
+def chunk_document(texto: str, chunk_size: int, overlap: int) -> list[str]:
+    """
+    Chunking consciente de estructura: empaqueta BLOQUES completos hasta el límite.
+
+    A diferencia de chunk_text (que empaqueta línea por línea), acá la unidad
+    mínima es el bloque: nunca se mezcla parte de dos bloques en un corte
+    arbitrario, así una pregunta queda con su respuesta y un título con su cuerpo.
+    Si un solo bloque ya excede `chunk_size`, se sub-divide con chunk_text (que
+    parte por líneas con solape) — es el único caso en que un bloque se rompe.
+    """
+    chunks: list[str] = []
+    actual: list[str] = []   # bloques del chunk en construcción
+    conteo = 0               # palabras acumuladas
+
+    for bloque in _bloques(texto):
+        n_palabras = len(bloque.split())
+
+        # Bloque más grande que el límite: cerramos lo acumulado y lo sub-dividimos.
+        if n_palabras > chunk_size:
+            if actual:
+                chunks.append("\n\n".join(actual))
+                actual, conteo = [], 0
+            chunks.extend(chunk_text(bloque, chunk_size, overlap))
+            continue
+
+        # Si sumar este bloque excede el tamaño y ya hay contenido, cerramos antes.
+        if conteo + n_palabras > chunk_size and actual:
+            chunks.append("\n\n".join(actual))
+            actual, conteo = [], 0
+
+        actual.append(bloque)
+        conteo += n_palabras
+
+    if actual:
+        chunks.append("\n\n".join(actual))
+    return chunks
+
+
+def _es_encabezado(bloque: str) -> bool:
+    """Un bloque es encabezado de sección si contiene una línea de regla (===)."""
+    return any(_REGLA.match(ln.strip()) for ln in bloque.splitlines())
+
+
+def _titulo_seccion(bloque: str) -> str | None:
+    """Extrae el título de un bloque-encabezado: sus líneas que NO son la regla."""
+    titulo = [ln.strip() for ln in bloque.splitlines()
+              if ln.strip() and not _REGLA.match(ln.strip())]
+    return " ".join(titulo) if titulo else None
+
+
+def chunk_document_estructurado(texto: str, chunk_size: int, overlap: int) -> list[dict]:
+    """
+    Como chunk_document, pero además ETIQUETA cada chunk con su sección y descarta
+    las líneas de regla (===) que hoy ensucian el índice.
+
+    Devuelve [{"texto": str, "seccion": str | None}]. Nunca mezcla contenido de dos
+    secciones distintas: al cruzar un encabezado, cierra el chunk en construcción.
+    """
+    resultado: list[dict] = []
+    seccion: str | None = None
+    actual: list[str] = []
+    conteo = 0
+
+    def _cerrar() -> None:
+        nonlocal actual, conteo
+        if actual:
+            resultado.append({"texto": "\n\n".join(actual), "seccion": seccion})
+            actual, conteo = [], 0
+
+    for bloque in _bloques(texto):
+        if _es_encabezado(bloque):
+            _cerrar()                       # no cruzamos secciones
+            seccion = _titulo_seccion(bloque) or seccion
+            continue
+
+        n_palabras = len(bloque.split())
+        if n_palabras > chunk_size:         # bloque gigante → sub-dividir por líneas
+            _cerrar()
+            resultado.extend({"texto": sub, "seccion": seccion}
+                             for sub in chunk_text(bloque, chunk_size, overlap))
+            continue
+
+        if conteo + n_palabras > chunk_size and actual:
+            _cerrar()
+        actual.append(bloque)
+        conteo += n_palabras
+
+    _cerrar()
+    return resultado
+
+
 # ─── Ingesta principal ────────────────────────────────────────────────────────
 def main() -> None:
     # Selector de origen (diseño flexible): bucket si GCS_BUCKET está seteado,
@@ -163,11 +279,17 @@ def main() -> None:
     chunks: list[str] = []
     metadatas: list[dict] = []
     for nombre, texto in documentos:
-        for i, fragmento in enumerate(
-            chunk_text(texto, config.CHUNK_SIZE_WORDS, config.CHUNK_OVERLAP_WORDS)
+        for i, frag in enumerate(
+            chunk_document_estructurado(texto, config.CHUNK_SIZE_WORDS, config.CHUNK_OVERLAP_WORDS)
         ):
-            chunks.append(fragmento)
-            metadatas.append({"fuente": nombre, "chunk": i})
+            chunks.append(frag["texto"])
+            # Chroma no acepta None en metadata → sección vacía como "".
+            metadatas.append({
+                "fuente": nombre,
+                "chunk": i,
+                "seccion": frag["seccion"] or "",
+                "n_palabras": len(frag["texto"].split()),
+            })
 
     print(f"\nSe generaron {len(chunks)} chunks a partir de {len(documentos)} documento(s).")
 

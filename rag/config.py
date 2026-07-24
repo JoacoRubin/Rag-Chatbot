@@ -36,7 +36,10 @@ CHROMA_PERSIST_DIR = str(_resolver(os.getenv("CHROMA_PERSIST_DIR", "chroma_db"))
 GCS_BUCKET = os.getenv("GCS_BUCKET", "").strip()
 
 # ─── Base vectorial ───────────────────────────────────────────────────────────
-COLLECTION_NAME = "documentos"
+# Nombre de la colección, parametrizable por env. Permite tener varias colecciones
+# separadas por dominio (p. ej. 'faq' vs 'catalogo') sin tocar código: se ingesta
+# y se consulta cada una seteando COLLECTION_NAME.
+COLLECTION_NAME = os.getenv("COLLECTION_NAME", "documentos")
 
 # ─── Embeddings ───────────────────────────────────────────────────────────────
 # Multilingüe (español incluido), 384 dims, corre en CPU. DEBE ser el mismo
@@ -48,11 +51,33 @@ CHUNK_SIZE_WORDS = 80
 CHUNK_OVERLAP_WORDS = 15
 
 # ─── Retrieval ────────────────────────────────────────────────────────────────
-# Cuántos chunks trae la búsqueda semántica por pregunta. Es el balance entre
-# cobertura y ruido: pocos chunks pierden contexto (una pregunta multi-tema puede
-# quedar incompleta), demasiados meten fragmentos irrelevantes que confunden al
-# LLM y gastan tokens. 5 es el punto medio recomendado (ver whitepaper del corpus).
+# Cuántos chunks trae la búsqueda semántica por pregunta.
 RETRIEVAL_N_RESULTS = 5
+
+# Umbral mínimo de similitud (coseno, 0..1) entre la pregunta y el MEJOR chunk.
+# Si ningún chunk lo supera, la pregunta se considera fuera del alcance de los
+# documentos: no se llama al LLM y se responde el mensaje de "no disponible".
+# Mejora la calidad (no mete contexto irrelevante), ahorra cuota y evita
+# alucinaciones. Es EMPÍRICO: el valor fino se calibra con el golden set (Tier 1.1).
+RETRIEVAL_MIN_SIMILARITY = 0.3
+
+# Reranking con MMR (Maximal Marginal Relevance): se recuperan N * MMR_POOL_FACTOR
+# candidatos y se eligen N maximizando relevancia Y penalizando redundancia, para
+# que una pregunta multi-tema traiga contexto de CADA tema (no 5 del dominante).
+# MMR_LAMBDA balancea: 1.0 = solo relevancia (sin diversidad); 0.0 = solo diversidad.
+MMR_POOL_FACTOR = 3
+MMR_LAMBDA = 0.6
+
+# ─── Rate limiting ────────────────────────────────────────────────────────────
+# Backend del limitador: 'memory' (por instancia, gratis, default) o 'firestore'
+# (distribuido entre instancias). Se elige por env RATE_LIMIT_BACKEND para no
+# atar el local a GCP: en local queda en memoria; el deploy puede optar a Firestore.
+RATE_LIMIT_BACKEND = os.getenv("RATE_LIMIT_BACKEND", "memory").strip().lower()
+
+# ─── Generación ───────────────────────────────────────────────────────────────
+# Máximo de respuestas cacheadas en memoria. Una pregunta repetida no vuelve a
+# llamar a Gemini (ahorra cuota). Acotado para no crecer sin límite.
+GENERATION_CACHE_MAX = 256
 
 # ─── LLM (Google Gemini, tier gratis) ─────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")

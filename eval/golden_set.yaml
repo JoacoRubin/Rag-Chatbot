@@ -1,0 +1,60 @@
+# Golden set de evaluación del RAG (Tier 1.1).
+#
+# Cada caso tiene: la pregunta, la fuente donde REALMENTE vive la respuesta
+# (para medir si el retrieval acertó) y la respuesta esperada (para medir cuán
+# parecida es la que genera el LLM).
+#
+# `fuente_esperada: null` marca un caso NEGATIVO: la pregunta NO está en los
+# documentos y el RAG debe cortar por umbral de relevancia y no inventar.
+#
+# Nota: las `fuente_esperada` usan el nombre de archivo local (ingesta desde
+# docs/). Si se ingesta desde GCS con prefijos distintos, ajustar acá.
+
+casos:
+  # ── Documento 01: manual de onboarding (RRHH / People) ──────────────────────
+  - pregunta: "¿Cuántos días de vacaciones por año tengo en NimbusData?"
+    fuente_esperada: "01-manual-onboarding-nimbusdata.txt"
+    respuesta_esperada: >-
+      21 días hábiles al año, sin importar la antigüedad. A partir del quinto año
+      se suman 5 días por año, hasta un tope de 31 días.
+
+  - pregunta: "¿Con cuánta anticipación tengo que pedir las vacaciones?"
+    fuente_esperada: "01-manual-onboarding-nimbusdata.txt"
+    respuesta_esperada: >-
+      Con un mínimo de 15 días corridos de anticipación, a través de NimbusPeople,
+      y las aprueba tu líder directo.
+
+  - pregunta: "¿Qué presupuesto anual de capacitación ofrece la empresa?"
+    fuente_esperada: "01-manual-onboarding-nimbusdata.txt"
+    respuesta_esperada: >-
+      USD 1.500 por persona por año, aplicable a cursos, certificaciones, libros
+      o conferencias relacionados con tu rol o plan de carrera.
+
+  - pregunta: "¿Cuántos días de licencia por mudanza hay?"
+    fuente_esperada: "01-manual-onboarding-nimbusdata.txt"
+    respuesta_esperada: "2 días hábiles por año."
+
+  # ── Documento 03: FAQ de soporte (técnico) ──────────────────────────────────
+  - pregunta: "¿Qué diferencia hay entre /search y /ask?"
+    fuente_esperada: "03-nimbusflow-faq-soporte.txt"
+    respuesta_esperada: >-
+      /search hace solo búsqueda semántica y devuelve los fragmentos más
+      relevantes. /ask hace el RAG completo: recupera los fragmentos y genera una
+      respuesta redactada por un LLM, citando las fuentes.
+
+  - pregunta: "¿Qué formatos de documento puedo ingestar?"
+    fuente_esperada: "03-nimbusflow-faq-soporte.txt"
+    respuesta_esperada: >-
+      PDF y texto plano (.txt). El soporte para .docx y HTML está en el roadmap
+      para el segundo trimestre de 2026.
+
+  - pregunta: "¿Qué pasa si supero mi cuota diaria de /ask en el plan Free?"
+    fuente_esperada: "03-nimbusflow-faq-soporte.txt"
+    respuesta_esperada: >-
+      En el plan Free, las llamadas excedentes se rechazan con un error 429 hasta
+      que la cuota se reinicia al día siguiente.
+
+  # ── Caso NEGATIVO: fuera de los documentos ──────────────────────────────────
+  - pregunta: "¿Quién ganó el mundial de fútbol de 2022?"
+    fuente_esperada: null
+    respuesta_esperada: "Esa información no está en los documentos disponibles."

@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAG Chatbot · Demo</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --card-2: #273449;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #6366f1;
+      --accent-hover: #4f46e5;
+      --border: #334155;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 2rem 1rem;
+    }
+    .wrap { width: 100%; max-width: 720px; }
+    header { text-align: center; margin-bottom: 1.5rem; }
+    h1 { font-size: 1.6rem; margin-bottom: 0.4rem; }
+    h1 .tag { color: var(--accent); }
+    .sub { color: var(--muted); font-size: 0.95rem; }
+    .context {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem 1.2rem;
+      margin-bottom: 1.2rem;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .context b { color: var(--text); }
+    .examples { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.8rem; }
+    .chip {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 0.35rem 0.8rem;
+      font-size: 0.82rem;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .chip:hover { border-color: var(--accent); }
+    .box {
+      display: flex;
+      gap: 0.6rem;
+      margin-bottom: 1.2rem;
+    }
+    #q {
+      flex: 1;
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 0.8rem 1rem;
+      font-size: 1rem;
+      font-family: inherit;
+    }
+    #q:focus { outline: none; border-color: var(--accent); }
+    button {
+      background: var(--accent);
+      color: white;
+      border: none;
+      border-radius: 10px;
+      padding: 0 1.4rem;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    #chat { display: flex; flex-direction: column; gap: 1rem; }
+    .msg-user {
+      align-self: flex-end;
+      background: var(--accent);
+      color: #fff;
+      border-radius: 12px 12px 2px 12px;
+      padding: 0.65rem 1rem;
+      max-width: 85%;
+      font-size: 0.95rem;
+    }
+    .msg-bot {
+      align-self: flex-start;
+      width: 100%;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px 12px 12px 2px;
+      padding: 1.1rem 1.3rem;
+      white-space: pre-wrap;
+    }
+    .loading { color: var(--muted); font-style: italic; }
+    .sources { margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
+    .sources-title { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.5rem; }
+    .src {
+      display: inline-block;
+      background: var(--card-2);
+      border-radius: 6px;
+      padding: 0.2rem 0.55rem;
+      font-size: 0.78rem;
+      color: var(--ok);
+      margin: 0 0 0.35rem 0;
+      font-family: ui-monospace, monospace;
+    }
+    .src-item { margin-bottom: 0.85rem; }
+    .src-text {
+      font-size: 0.83rem;
+      color: var(--muted);
+      margin-top: 0.35rem;
+      padding-left: 0.7rem;
+      border-left: 2px solid var(--border);
+    }
+    .src-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+    .src-pct { font-size: 0.78rem; color: var(--accent); font-family: ui-monospace, monospace; flex-shrink: 0; }
+    .bar { height: 7px; background: var(--card-2); border-radius: 999px; overflow: hidden; margin: 0.4rem 0; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--ok)); border-radius: 999px; transition: width 0.5s ease; }
+    footer { text-align: center; margin-top: 2rem; color: var(--muted); font-size: 0.82rem; }
+    footer a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>RAG Chatbot <span class="tag">· NimbusData</span></h1>
+      <p class="sub">Preguntá en lenguaje natural. Las respuestas salen SOLO de los documentos — con sus fuentes.</p>
+    </header>
+
+    <div class="context">
+      Esta demo responde sobre <b>NimbusData</b>, una empresa ficticia de Data &amp; AI Engineering.
+      La IA no inventa: si algo no está en los documentos, lo dice. Probá con un ejemplo:
+      <div class="examples" id="examples">
+        <span class="chip">¿Cuántos días de vacaciones tengo?</span>
+        <span class="chip">¿Cuáles son los límites del plan Free?</span>
+        <span class="chip">¿Qué diferencia hay entre search y ask?</span>
+        <span class="chip">¿Por qué usar RAG en vez de solo un LLM?</span>
+      </div>
+    </div>
+
+    <div class="box">
+      <input id="q" type="text" placeholder="Escribí tu pregunta..." autocomplete="off" />
+      <button id="btn">Preguntar</button>
+    </div>
+
+    <div id="chat"></div>
+
+    <footer>
+      Demo de un pipeline RAG · FastAPI + Chroma + Gemini · deployado en Cloud Run ·
+      <a href="/docs">Ver la API (Swagger)</a>
+    </footer>
+  </div>
+
+  <script>
+    const q = document.getElementById("q");
+    const btn = document.getElementById("btn");
+    const chat = document.getElementById("chat");
+    const historial = [];   // turnos previos: [{pregunta, respuesta}, ...]
+
+    function escapeHtml(str) {
+      const d = document.createElement("div");
+      d.textContent = str;
+      return d.innerHTML;
+    }
+
+    function renderSources(sources) {
+      if (!sources || !sources.length) return "";
+      // Score de relevancia: menor distancia = fragmento más parecido a la pregunta.
+      // Se normaliza dentro del set (relativo) para que las barras sean comparables.
+      const dists = sources.map(s => (typeof s.distancia === "number" ? s.distancia : 0));
+      const dMin = Math.min(...dists), dMax = Math.max(...dists);
+      const score = d => (dMax === dMin ? 1 : 0.3 + 0.7 * (dMax - d) / (dMax - dMin));
+
+      let html = '<div class="sources"><div class="sources-title">Fragmentos recuperados · relevancia</div>';
+      for (const s of sources) {
+        const pct = Math.round(score(s.distancia) * 100);
+        let snippet = "";
+        if (s.texto) {
+          const t = s.texto.replace(/\s+/g, " ").trim();
+          snippet = '<p class="src-text">' + escapeHtml(t.slice(0, 200)) + (t.length > 200 ? "…" : "") + "</p>";
+        }
+        html += '<div class="src-item">' +
+                  '<div class="src-head">' +
+                    '<span class="src">' + escapeHtml(s.fuente) + " · chunk " + s.chunk + "</span>" +
+                    '<span class="src-pct">' + pct + "%</span>" +
+                  "</div>" +
+                  '<div class="bar"><div class="bar-fill" style="width:' + pct + '%"></div></div>' +
+                  snippet +
+                "</div>";
+      }
+      return html + "</div>";
+    }
+
+    async function preguntar() {
+      const pregunta = q.value.trim();
+      if (!pregunta) return;
+      q.value = "";
+      btn.disabled = true;
+
+      // Burbuja del usuario
+      const userMsg = document.createElement("div");
+      userMsg.className = "msg-user";
+      userMsg.textContent = pregunta;
+      chat.appendChild(userMsg);
+
+      // Burbuja del bot (se va llenando con el streaming)
+      const botMsg = document.createElement("div");
+      botMsg.className = "msg-bot";
+      botMsg.innerHTML = '<span class="loading">Pensando…</span>';
+      chat.appendChild(botMsg);
+      botMsg.scrollIntoView({ behavior: "smooth", block: "end" });
+
+      try {
+        const res = await fetch("/ask/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: pregunta, historial: historial })
+        });
+        if (!res.ok || !res.body) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || ("Error " + res.status));
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "", texto = "", sources = [];
+        botMsg.textContent = "";                         // arranca vacío y se va llenando
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const partes = buffer.split("\n\n");
+          buffer = partes.pop();
+          for (const linea of partes) {
+            if (!linea.startsWith("data: ")) continue;
+            const ev = JSON.parse(linea.slice(6));
+            if (ev.type === "token") {
+              texto += ev.text;
+              botMsg.textContent = texto;                // efecto "escribiéndose"
+              botMsg.scrollIntoView({ block: "end" });
+            } else if (ev.type === "sources") {
+              sources = ev.sources;
+            }
+          }
+        }
+        botMsg.innerHTML = escapeHtml(texto) + renderSources(sources);
+        historial.push({ pregunta: pregunta, respuesta: texto });   // recuerda el turno
+      } catch (e) {
+        botMsg.innerHTML = '<span class="loading">Ups: ' + escapeHtml(e.message) + "</span>";
+      } finally {
+        btn.disabled = false;
+        q.focus();
+      }
+    }
+
+    btn.addEventListener("click", preguntar);
+    q.addEventListener("keydown", (e) => { if (e.key === "Enter") preguntar(); });
+    document.getElementById("examples").addEventListener("click", (e) => {
+      if (e.target.classList.contains("chip")) {
+        q.value = e.target.textContent.trim();
+        preguntar();
+      }
+    });
+  </script>
+</body>
+</html>

@@ -79,6 +79,28 @@ RATE_LIMIT_BACKEND = os.getenv("RATE_LIMIT_BACKEND", "memory").strip().lower()
 # llamar a Gemini (ahorra cuota). Acotado para no crecer sin límite.
 GENERATION_CACHE_MAX = 256
 
+# Cuántas preguntas de seguimiento sugiere el bot al final de cada respuesta.
+# Se piden DENTRO de la misma llamada a Gemini → no gastan cuota adicional.
+SUGERENCIAS_N = 3
+
+# ─── Catálogo de productos (segunda fuente de contexto) ───────────────────────
+# URL de la API de productos. Si está vacía, la feature queda APAGADA y el RAG
+# responde solo con los documentos (así el deploy de NimbusData no se entera).
+# En el deploy de la mueblería: CATALOG_API_URL=https://<backend>/api/productos
+CATALOG_API_URL = os.getenv("CATALOG_API_URL", "").strip()
+
+# Segundos que vale el catálogo cacheado antes de volver a pedirlo. Los precios
+# no cambian entre dos preguntas seguidas; 5 min es un balance sano entre
+# frescura y no martillar la API de productos.
+CATALOG_TTL_SECONDS = int(os.getenv("CATALOG_TTL_SECONDS", "300"))
+
+# Timeout del GET al catálogo. 15s y no 5s por un motivo medido en producción: los
+# backends de tier gratuito (Render, Fly) SE DUERMEN tras ~15 min sin tráfico y
+# tardan decenas de segundos en despertar. Con 5s se cortaba siempre en el primer
+# pedido del día. Sigue siendo un techo: si el backend está frío de verdad, se
+# responde sin catálogo (y el prompt lo prohíbe inventar, ver AVISO_SIN_CATALOGO).
+CATALOG_TIMEOUT = float(os.getenv("CATALOG_TIMEOUT", "15"))
+
 # ─── LLM (Google Gemini, tier gratis) ─────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 # Alias '-latest': apunta siempre al flash-lite actual, así no se jubila de golpe

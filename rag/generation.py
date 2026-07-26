@@ -1,31 +1,62 @@
 """
 generation.py — Genera la respuesta final del RAG (grounded).
 
-Toma una pregunta, recupera contexto de Chroma (retrieval) y le pide a Gemini
-que responda USANDO SOLO ese contexto. Si la respuesta no está en el contexto,
-lo dice — no inventa. Ese "grounding" es el corazón del RAG.
+Toma una pregunta, junta el contexto y le pide a Gemini que responda USANDO SOLO
+ese contexto. Si la respuesta no está ahí, lo dice — no inventa. Ese "grounding"
+es el corazón del RAG.
+
+El contexto tiene DOS fuentes, y la diferencia entre ellas es importante:
+
+  1. DOCUMENTOS (Chroma)  → texto no estructurado, recuperado por similitud.
+     Responde "¿qué dice la política sobre X?".
+  2. CATÁLOGO (API viva)  → datos estructurados, COMPLETOS en el prompt.
+     Responde "¿cuál es el más caro?" — algo que el retrieval NO puede hacer,
+     porque trae los K chunks más parecidos, no el máximo de una columna.
+
+Además, en la MISMA llamada a Gemini se piden preguntas de seguimiento. Van
+separadas por un delimitador y se parsean acá: cuestan cero cuota extra.
 """
+import hashlib
 from functools import lru_cache
 
 from google import genai
 from google.genai import types
 
-from . import config, retrieval
+from . import catalog, config, retrieval
 
-# Mensaje canónico cuando la respuesta no está en los documentos. Vive en una
+# Mensaje canónico cuando la respuesta no está en las fuentes. Vive en una
 # constante para que el LLM y el corte por umbral de relevancia devuelvan
 # EXACTAMENTE el mismo texto (consistencia para el usuario y para los tests).
 MENSAJE_SIN_CONTEXTO = "Esa información no está en los documentos disponibles."
 
+# Separador entre la respuesta y las preguntas sugeridas. Tiene que ser algo que
+# jamás aparezca en una respuesta natural, para poder cortar sin ambigüedad.
+DELIMITADOR_SUGERENCIAS = "###SUGERENCIAS###"
+
 # Instrucción de sistema: le fija a Gemini las reglas del juego. Acá vive el
 # grounding — es lo que evita que el modelo responda de su propio conocimiento.
 INSTRUCCION_SISTEMA = (
-    "Sos un asistente que responde preguntas basándote ÚNICA Y EXCLUSIVAMENTE en el "
-    "contexto que se te proporciona. Reglas estrictas:\n"
-    "- Si la respuesta está en el contexto, respondé de forma clara y concisa.\n"
-    f"- Si la respuesta NO está en el contexto, respondé exactamente: '{MENSAJE_SIN_CONTEXTO}' "
+    "Sos el asistente de una tienda. Respondés ÚNICA Y EXCLUSIVAMENTE con las fuentes "
+    "que se te pasan, que son dos:\n"
+    "  1. DOCUMENTOS — políticas de la empresa (envíos, garantía, pagos, quiénes somos).\n"
+    "  2. CATÁLOGO — los productos con su precio y stock, en vivo.\n\n"
+    "Reglas estrictas:\n"
+    "- Si la respuesta está en las fuentes, respondé de forma clara y concisa.\n"
+    "- El CATÁLOGO que ves es COMPLETO: podés comparar, ordenar y calcular sobre él "
+    "(el más caro, el más barato, cuáles entran en un presupuesto, cuánto suman dos).\n"
+    "- Si el usuario describe una necesidad o un espacio, recomendá 1 a 3 productos del "
+    "CATÁLOGO y explicá en una línea por qué encaja cada uno. Escribí el nombre EXACTO "
+    "del producto, tal cual figura en el catálogo.\n"
+    "- Nunca ofrezcas como disponible un producto marcado SIN STOCK. Si es el que mejor "
+    "encaja, aclaralo y ofrecé una alternativa que sí tenga stock.\n"
+    "- Los precios están en pesos argentinos.\n"
+    f"- Si la respuesta NO está en ninguna fuente, respondé exactamente: '{MENSAJE_SIN_CONTEXTO}' "
     "No inventes ni uses conocimiento general.\n"
-    "- Respondé siempre en español."
+    "- Respondé siempre en español rioplatense (de vos).\n\n"
+    f"Al final, SIEMPRE cerrá con esta línea literal:\n{DELIMITADOR_SUGERENCIAS}\n"
+    f"y debajo {config.SUGERENCIAS_N} preguntas cortas de seguimiento, una por línea, "
+    "empezando cada una con '- '. Tienen que ser preguntas que puedas responder con "
+    "las fuentes disponibles."
 )
 
 
@@ -40,15 +71,59 @@ def _hay_contexto_relevante(chunks: list[dict],
     return any(c.get("similitud", 0.0) >= umbral for c in chunks)
 
 
+# ─── Parseo de las preguntas sugeridas ────────────────────────────────────────
+
+def _separar_sugerencias(texto: str) -> tuple[str, list[str]]:
+    """
+    Parte la salida del modelo en (respuesta, sugerencias).
+
+    Si el modelo se olvidó del delimitador —pasa, no es determinista— devolvemos
+    el texto entero como respuesta y una lista vacía. Nunca rompe.
+    """
+    respuesta, encontrado, cola = texto.partition(DELIMITADOR_SUGERENCIAS)
+    if not encontrado:
+        return texto.strip(), []
+    sugerencias = [
+        linea.lstrip("-*•0123456789. ").strip()
+        for linea in cola.splitlines()
+        if linea.strip()
+    ]
+    return respuesta.strip(), [s for s in sugerencias if s][:config.SUGERENCIAS_N]
+
+
+def _cortar_en_delimitador(buffer: str, delim: str) -> tuple[str, str, bool]:
+    """
+    Decide qué parte del `buffer` es seguro emitir en streaming.
+
+    Devuelve (a_emitir, resto, cerrado). El problema que resuelve: el delimitador
+    puede llegar partido entre dos chunks del stream ("###SUGE" + "RENCIAS###").
+    Si emitiéramos apenas llega el texto, se le escaparía basura al usuario. Por
+    eso retenemos la cola que todavía PODRÍA ser un delimitador a medio formar.
+    """
+    if delim in buffer:
+        antes, _, despues = buffer.partition(delim)
+        return antes, despues, True
+    for n in range(min(len(delim) - 1, len(buffer)), 0, -1):
+        if delim.startswith(buffer[-n:]):
+            return buffer[:-n], buffer[-n:], False
+    return buffer, "", False
+
+
 # ─── Cache de respuestas ──────────────────────────────────────────────────────
 # En memoria y acotado: una pregunta ya respondida se sirve sin volver a llamar
 # a Gemini. Es un dict simple (fácil de explicar) con desalojo FIFO al llenarse.
 _cache_respuestas: dict[str, dict] = {}
 
 
-def _clave_cache(pregunta: str, n_resultados: int) -> str:
+def _huella(texto: str) -> str:
+    """Hash corto del catálogo. Va en la clave de cache para que, si cambia un
+    precio, las respuestas viejas se invaliden solas en vez de quedar mintiendo."""
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()[:12] if texto else "-"
+
+
+def _clave_cache(pregunta: str, n_resultados: int, huella_catalogo: str = "-") -> str:
     """Clave normalizada: distinto formato de la MISMA pregunta pega igual."""
-    return f"{n_resultados}:{pregunta.strip().lower()}"
+    return f"{n_resultados}:{huella_catalogo}:{pregunta.strip().lower()}"
 
 
 def _guardar_en_cache(clave: str, respuesta: dict) -> None:
@@ -74,42 +149,82 @@ def _armar_contexto(chunks: list[dict]) -> str:
     return "\n\n".join(f"[Fuente: {c['fuente']}]\n{c['texto']}" for c in chunks)
 
 
+# Aviso EXPLÍCITO de que no hay catálogo. Parece redundante —si no hay sección de
+# catálogo, el modelo "debería" darse cuenta— pero NO lo es: se detectó en
+# producción que, al omitir la sección en silencio, Gemini INVENTABA productos y
+# precios plausibles ("Ropero Roble 3 Puertas, $720.000") que la tienda no vende.
+# Lección: una sección ausente no es una instrucción. Omitir no es prohibir.
+AVISO_SIN_CATALOGO = (
+    "=== CATÁLOGO NO DISPONIBLE ===\n"
+    "En este momento NO hay ninguna información de productos, precios ni stock.\n"
+    "Si la pregunta es sobre productos, precios, stock o recomendaciones de compra, "
+    "está PROHIBIDO inventar nombres o precios: respondé exactamente "
+    f"'{MENSAJE_SIN_CONTEXTO}'. Las preguntas sobre envíos, garantía, pagos o la "
+    "empresa sí se responden normalmente con los DOCUMENTOS."
+)
+
+
+def _armar_prompt(pregunta: str, chunks: list[dict], catalogo_txt: str) -> str:
+    """Junta las fuentes en un solo prompt, cada una rotulada."""
+    partes = []
+    if chunks:
+        partes.append(f"=== DOCUMENTOS ===\n{_armar_contexto(chunks)}")
+    partes.append(
+        f"=== CATÁLOGO COMPLETO ===\n{catalogo_txt}" if catalogo_txt else AVISO_SIN_CATALOGO
+    )
+    partes.append(f"Pregunta: {pregunta}")
+    return "\n\n".join(partes)
+
+
+def _fuentes(chunks: list[dict]) -> list[dict]:
+    """Serializa los chunks recuperados para la respuesta HTTP (trazabilidad)."""
+    return [
+        {"fuente": c["fuente"], "chunk": c["chunk"], "texto": c["texto"],
+         "seccion": c.get("seccion", ""),
+         "distancia": c["distancia"], "similitud": c["similitud"]}
+        for c in chunks
+    ]
+
+
 def answer(pregunta: str, n_resultados: int = config.RETRIEVAL_N_RESULTS) -> dict:
     """
-    Responde `pregunta` usando SOLO el contexto recuperado de los documentos.
+    Responde `pregunta` usando SOLO documentos + catálogo.
 
-    Devuelve: {"answer": str, "sources": [{"fuente", "chunk"}]}.
+    Devuelve: {"answer", "sources", "suggestions", "productos"}.
     """
-    # Cache: si ya respondimos esta pregunta, la servimos sin tocar a Gemini.
-    clave = _clave_cache(pregunta, n_resultados)
+    productos = catalog.fetch()
+    catalogo_txt = catalog.formatear(productos)
+
+    # Cache: si ya respondimos esta pregunta CON ESTE catálogo, no tocamos Gemini.
+    clave = _clave_cache(pregunta, n_resultados, _huella(catalogo_txt))
     if clave in _cache_respuestas:
         return _cache_respuestas[clave]
 
     chunks = retrieval.search(pregunta, n_resultados)
 
-    # Corte por relevancia: si ningún chunk supera el umbral, la pregunta está
-    # fuera del alcance de los documentos → respondemos sin llamar a Gemini.
-    if not _hay_contexto_relevante(chunks):
-        resultado = {"answer": MENSAJE_SIN_CONTEXTO, "sources": []}
+    # Corte por relevancia: si ningún documento supera el umbral Y tampoco hay
+    # catálogo, la pregunta está fuera de alcance → respondemos sin llamar a Gemini.
+    # Con catálogo disponible SÍ llamamos: la pregunta puede ser sobre productos,
+    # que no viven en los documentos y por lo tanto nunca pasarían ese umbral.
+    if not _hay_contexto_relevante(chunks) and not catalogo_txt:
+        resultado = {"answer": MENSAJE_SIN_CONTEXTO, "sources": [],
+                     "suggestions": [], "productos": []}
         _guardar_en_cache(clave, resultado)
         return resultado
 
-    prompt = f"Contexto:\n{_armar_contexto(chunks)}\n\nPregunta: {pregunta}"
-
     respuesta = _cliente().models.generate_content(
         model=config.GEMINI_MODEL,
-        contents=prompt,
+        contents=_armar_prompt(pregunta, chunks, catalogo_txt),
         config=types.GenerateContentConfig(system_instruction=INSTRUCCION_SISTEMA),
     )
 
+    texto, sugerencias = _separar_sugerencias(respuesta.text or "")
     resultado = {
-        "answer": (respuesta.text or "").strip(),
-        "sources": [
-            {"fuente": c["fuente"], "chunk": c["chunk"], "texto": c["texto"],
-             "seccion": c.get("seccion", ""),
-             "distancia": c["distancia"], "similitud": c["similitud"]}
-            for c in chunks
-        ],
+        "answer": texto,
+        "sources": _fuentes(chunks),
+        "suggestions": sugerencias,
+        # Productos que el modelo nombró: el front los pinta como tarjetas.
+        "productos": catalog.mencionados(texto, productos),
     }
     _guardar_en_cache(clave, resultado)
     return resultado
@@ -121,21 +236,21 @@ def answer_stream(pregunta: str, historial: list[dict] | None = None,
     Igual que answer() pero en STREAMING y multi-turno. Recibe el `historial`
     (lista de {pregunta, respuesta} de turnos previos) para entender preguntas de
     seguimiento. Entrega el texto a medida que Gemini lo genera y, al final, las
-    fuentes. Devuelve un generador de eventos SSE: cada `yield` es `data: {json}\\n\\n`.
+    fuentes, los productos recomendados y las preguntas sugeridas.
+    Devuelve un generador de eventos SSE: cada `yield` es `data: {json}\\n\\n`.
     """
     import json
 
+    productos = catalog.fetch()
+    catalogo_txt = catalog.formatear(productos)
     chunks = retrieval.search(pregunta, n_resultados)
 
-    # Mismo corte por relevancia que answer(), pero emitido como eventos SSE:
-    # si no hay contexto, mandamos el mensaje canónico y cerramos sin tocar Gemini.
-    if not _hay_contexto_relevante(chunks):
+    # Mismo corte por relevancia que answer(), pero emitido como eventos SSE.
+    if not _hay_contexto_relevante(chunks) and not catalogo_txt:
         yield f"data: {json.dumps({'type': 'token', 'text': MENSAJE_SIN_CONTEXTO})}\n\n"
         yield f"data: {json.dumps({'type': 'sources', 'sources': []})}\n\n"
         yield 'data: {"type": "done"}\n\n'
         return
-
-    contexto = _armar_contexto(chunks)
 
     # Reconstruimos la conversación como turnos user/model, y en el turno actual
     # inyectamos el contexto recuperado. Así el modelo ve el hilo previo Y la
@@ -145,7 +260,7 @@ def answer_stream(pregunta: str, historial: list[dict] | None = None,
         contents.append({"role": "user", "parts": [{"text": turno["pregunta"]}]})
         contents.append({"role": "model", "parts": [{"text": turno["respuesta"]}]})
     contents.append(
-        {"role": "user", "parts": [{"text": f"Contexto:\n{contexto}\n\nPregunta: {pregunta}"}]}
+        {"role": "user", "parts": [{"text": _armar_prompt(pregunta, chunks, catalogo_txt)}]}
     )
 
     stream = _cliente().models.generate_content_stream(
@@ -153,14 +268,27 @@ def answer_stream(pregunta: str, historial: list[dict] | None = None,
         contents=contents,
         config=types.GenerateContentConfig(system_instruction=INSTRUCCION_SISTEMA),
     )
-    for parte in stream:
-        if parte.text:
-            yield f"data: {json.dumps({'type': 'token', 'text': parte.text})}\n\n"
 
-    sources = [
-        {"fuente": c["fuente"], "chunk": c["chunk"], "texto": c["texto"],
-         "seccion": c.get("seccion", ""),
-         "distancia": c["distancia"], "similitud": c["similitud"]} for c in chunks
-    ]
-    yield f"data: {json.dumps({'type': 'sources', 'sources': sources})}\n\n"
+    # Emitimos token a token PERO reteniendo lo que podría ser el delimitador a
+    # medio llegar: al usuario nunca le tiene que aparecer "###SUGE" en pantalla.
+    buffer = ""
+    completo = ""
+    cerrado = False
+    for parte in stream:
+        if not parte.text:
+            continue
+        completo += parte.text
+        if cerrado:
+            continue
+        buffer += parte.text
+        emitir, buffer, cerrado = _cortar_en_delimitador(buffer, DELIMITADOR_SUGERENCIAS)
+        if emitir:
+            yield f"data: {json.dumps({'type': 'token', 'text': emitir})}\n\n"
+    if not cerrado and buffer:
+        yield f"data: {json.dumps({'type': 'token', 'text': buffer})}\n\n"
+
+    texto, sugerencias = _separar_sugerencias(completo)
+    yield f"data: {json.dumps({'type': 'sources', 'sources': _fuentes(chunks)})}\n\n"
+    yield f"data: {json.dumps({'type': 'productos', 'productos': catalog.mencionados(texto, productos)})}\n\n"
+    yield f"data: {json.dumps({'type': 'suggestions', 'suggestions': sugerencias})}\n\n"
     yield 'data: {"type": "done"}\n\n'

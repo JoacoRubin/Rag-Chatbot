@@ -13,17 +13,18 @@ dependencies = [
     "rank-bm25>=0.2.2",              # búsqueda léxica (BM25) para el hybrid search
     "pypdf==6.14.2",                 # lectura de PDF
     "google-cloud-storage>=2.18",    # leer documentos desde Cloud Storage (Camino B)
-    "google-cloud-firestore>=2.16",  # rate limiting distribuido opcional (Tier 3.7)
     "python-dotenv==1.2.2",          # variables desde .env
     "google-genai==2.14.0",          # LLM: Google Gemini (tier gratis)
     "fastapi==0.139.2",              # API HTTP (Sprint 3)
     "uvicorn==0.51.0",               # servidor ASGI (Sprint 3)
 ]
 
-# Dependencias solo de desarrollo (no van al deploy). Se instalan con:
-#   pip install -e ".[dev]"
+# Dependencias opcionales (no van al deploy por defecto).
+#   dev            -> tests:            pip install -e ".[dev]"
+#   rate-firestore -> rate limiting distribuido (Tier 3.7), solo si RATE_LIMIT_BACKEND=firestore
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+rate-firestore = ["google-cloud-firestore>=2.16"]
 
 # Paquetes importables del proyecto. `scripts/` NO es paquete: son entry points
 # que se corren directo (python scripts/xxx.py) e importan `rag`.

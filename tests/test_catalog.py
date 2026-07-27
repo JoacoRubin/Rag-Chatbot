@@ -8,11 +8,13 @@ se prueba apagando la feature y monkeypatcheando, sin salir a internet.
 import rag.catalog as catalog
 
 PRODUCTOS = [
-    {"id": "1", "nombre": "Sillón Copacabana", "precio": 320000, "stock": 5,
+    {"id": "1", "nombre": "Sillón Copacabana", "precio": 320000,
+     "disponible": True, "lowStockMessage": "Última unidad",
      "descripcion": "Sillón de una plaza tapizado en bouclé.",
      "imagenUrl": "/images/copacabana.png",
      "detalles": {"Medidas": "80 × 85 × 75 cm", "Materiales": "Nogal"}},
-    {"id": "2", "nombre": "Sofá Patagonia", "precio": 245000, "stock": 0,
+    {"id": "2", "nombre": "Sofá Patagonia", "precio": 245000,
+     "disponible": False, "lowStockMessage": "Sin stock",
      "descripcion": "Sofá de tres cuerpos en lino.",
      "imagenUrl": "/images/patagonia.png", "detalles": {}},
 ]
@@ -52,8 +54,25 @@ def test_formatear_incluye_nombre_precio_y_descripcion():
 def test_formatear_marca_el_sin_stock():
     """Clave: el modelo no puede recomendar como disponible algo agotado."""
     texto = catalog.formatear(PRODUCTOS)
-    assert "SIN STOCK" in texto          # Sofá Patagonia tiene stock 0
-    assert "stock: 5" in texto           # Sillón Copacabana sí tiene
+    assert "SIN STOCK" in texto                    # Sofá Patagonia: disponible=False
+    assert "Stock: Última unidad" in texto          # Sillón Copacabana: lowStockMessage
+
+
+def test_formatear_disponible_sin_mensaje_de_poco_stock():
+    """Sin lowStockMessage (stock normal, no 'últimas unidades'), texto genérico."""
+    producto = [{"nombre": "Mesa de Noche Aconcagua", "precio": 85000, "disponible": True}]
+    texto = catalog.formatear(producto)
+    assert "Stock: disponible" in texto
+
+
+def test_formatear_producto_sin_campo_disponible_asume_disponible():
+    """Defensivo: si el campo faltara, asumir DISPONIBLE es el error seguro.
+
+    Regresión del bug real: antes se leía `stock` (que ya no existe en la API),
+    default 0 → TODO el catálogo se marcaba SIN STOCK sin importar el real."""
+    producto = [{"nombre": "Butaca Mendoza", "precio": 95000}]
+    texto = catalog.formatear(producto)
+    assert "SIN STOCK" not in texto
 
 
 def test_formatear_aplana_los_detalles():
@@ -97,6 +116,13 @@ def test_deteccion_es_case_insensitive():
 def test_sin_menciones_devuelve_lista_vacia():
     texto = "Los envíos a CABA tardan 3 días hábiles."
     assert catalog.mencionados(texto, PRODUCTOS) == []
+
+
+def test_mencionados_expone_disponible_no_stock():
+    texto = "Te recomiendo el Sofá Patagonia."
+    encontrados = catalog.mencionados(texto, PRODUCTOS)
+    assert encontrados[0]["disponible"] is False
+    assert "stock" not in encontrados[0]
 
 
 # ─── fetch(): comportamiento sin red ──────────────────────────────────────────

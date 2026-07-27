@@ -100,8 +100,19 @@ def formatear(productos: list[dict]) -> str:
         if not nombre:
             continue
         precio = p.get("precio")
-        stock = p.get("stock", 0)
-        disponibilidad = f"stock: {stock}" if stock else "SIN STOCK"
+        # La API expone disponibilidad como `disponible` (bool) + opcionalmente
+        # `lowStockMessage` ("Últimas 2 unidades") para el caso de poco stock.
+        # Default True: ante un campo ausente, asumir DISPONIBLE es el error
+        # seguro (en el peor caso se recomienda algo agotado, y la regla de
+        # generation.py ya prohíbe eso); asumir agotado por default rotulaba
+        # TODO el catálogo como sin stock — el bug real que esto corrige.
+        disponible = p.get("disponible", True)
+        if not disponible:
+            disponibilidad = "SIN STOCK"
+        elif p.get("lowStockMessage"):
+            disponibilidad = f"Stock: {p['lowStockMessage']}"
+        else:
+            disponibilidad = "Stock: disponible"
         campos = [
             f"[Producto] {nombre}",
             f"Precio: {precio} ARS" if precio is not None else "",
@@ -131,6 +142,6 @@ def mencionados(texto: str, productos: list[dict]) -> list[dict]:
                 "nombre": nombre,
                 "precio": p.get("precio"),
                 "imagenUrl": p.get("imagenUrl"),
-                "stock": p.get("stock", 0),
+                "disponible": p.get("disponible", True),
             })
     return encontrados

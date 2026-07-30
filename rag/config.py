@@ -26,7 +26,11 @@ def _resolver(ruta: str) -> Path:
 
 
 # ─── Rutas ────────────────────────────────────────────────────────────────────
-DOCS_DIR = _resolver(os.getenv("DOCS_DIR", "docs"))
+# El default apunta al corpus ACTIVO (la mueblería). No es un detalle cosmético:
+# mientras el default fue `docs/`, correr la ingesta sin variables de entorno
+# reconstruía en silencio un corpus que ya nadie consultaba, y el golden set
+# medía ese corpus fantasma. El default tiene que ser lo que corre en producción.
+DOCS_DIR = _resolver(os.getenv("DOCS_DIR", "docs-hermanos-jota"))
 CHROMA_PERSIST_DIR = str(_resolver(os.getenv("CHROMA_PERSIST_DIR", "chroma_db")))
 
 # Origen de documentos (Camino B — Cloud Storage). Si GCS_BUCKET tiene valor,
@@ -39,7 +43,9 @@ GCS_BUCKET = os.getenv("GCS_BUCKET", "").strip()
 # Nombre de la colección, parametrizable por env. Permite tener varias colecciones
 # separadas por dominio (p. ej. 'faq' vs 'catalogo') sin tocar código: se ingesta
 # y se consulta cada una seteando COLLECTION_NAME.
-COLLECTION_NAME = os.getenv("COLLECTION_NAME", "documentos")
+# El default es el de producción, en pareja con DOCS_DIR: corpus y colección se
+# mueven juntos o el retrieval busca en un índice que no corresponde al corpus.
+COLLECTION_NAME = os.getenv("COLLECTION_NAME", "hermanos-jota")
 
 # ─── Embeddings ───────────────────────────────────────────────────────────────
 # Multilingüe (español incluido), 384 dims, corre en CPU. DEBE ser el mismo
@@ -105,9 +111,18 @@ SUGERENCIAS_N = 3
 
 # ─── Catálogo de productos (segunda fuente de contexto) ───────────────────────
 # URL de la API de productos. Si está vacía, la feature queda APAGADA y el RAG
-# responde solo con los documentos (así el deploy de NimbusData no se entera).
+# responde solo con los documentos: un despliegue sobre otro corpus (uno que no
+# tenga tienda detrás) sigue funcionando sin tocar código.
 # En el deploy de la mueblería: CATALOG_API_URL=https://<backend>/api/productos
 CATALOG_API_URL = os.getenv("CATALOG_API_URL", "").strip()
+
+# Base para resolver las imágenes de producto. La API devuelve `imagenUrl`
+# RELATIVA ("/images/Sillón Copacabana.png"), y esa ruta NO se resuelve contra la
+# API sino contra el SITIO PÚBLICO de la tienda — comprobado: contra el host de
+# la API da 404, contra el del sitio da 200. Por eso es una variable aparte y no
+# se deriva del origen de CATALOG_API_URL: son dos hosts distintos.
+# Vacía = no se exponen imágenes absolutas (mejor sin foto que con foto rota).
+CATALOG_IMAGE_BASE = os.getenv("CATALOG_IMAGE_BASE", "").strip()
 
 # Segundos que vale el catálogo cacheado antes de volver a pedirlo. Los precios
 # no cambian entre dos preguntas seguidas; 5 min es un balance sano entre

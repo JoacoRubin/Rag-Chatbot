@@ -21,6 +21,7 @@ import json
 import logging
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import config
@@ -124,6 +125,30 @@ def formatear(productos: list[dict]) -> str:
     return "\n\n".join(bloques)
 
 
+def url_imagen(ruta: str | None) -> str:
+    """
+    Resuelve la imagen de un producto a una URL que un navegador pueda cargar.
+
+    La API devuelve rutas RELATIVAS al sitio público de la tienda, no a la API.
+    Un `<img src="/images/x.png">` servido desde ESTA API apuntaría a esta API,
+    donde esas imágenes no existen — de ahí que haga falta una base explícita.
+
+    Devuelve "" cuando no se puede resolver (sin base o sin ruta): el front trata
+    la cadena vacía como "no hay foto" y dibuja la tarjeta igual. Degradar a una
+    tarjeta sin imagen es correcto; un `<img>` roto es un error visible.
+    """
+    if not ruta:
+        return ""
+    # Ya absoluta (un CDN, por ejemplo): no es nuestra para reescribir.
+    if urllib.parse.urlparse(ruta).scheme in ("http", "https"):
+        return ruta
+    if not config.CATALOG_IMAGE_BASE:
+        return ""
+    # `safe` incluye '%' a propósito: sin eso, una ruta que YA venía codificada
+    # se volvería a codificar y '%20' terminaría como '%2520' (imagen rota).
+    return f"{config.CATALOG_IMAGE_BASE.rstrip('/')}/{urllib.parse.quote(ruta.lstrip('/'), safe='/%')}"
+
+
 def mencionados(texto: str, productos: list[dict]) -> list[dict]:
     """
     Productos del catálogo cuyo nombre aparece en la respuesta generada.
@@ -131,6 +156,11 @@ def mencionados(texto: str, productos: list[dict]) -> list[dict]:
     Sirve para que el front pinte tarjetas (foto + precio + link) de lo que el
     bot recomendó. Es un match textual simple, SIN llamadas extra al LLM: el
     modelo ya escribió los nombres, solo hay que reconocerlos.
+
+    `imagenUrl` se expone TAL CUAL vino y la versión resuelta viaja aparte, en
+    `imagenAbsoluta`. El campo es aditivo por compatibilidad: hay consumidores
+    que ya reciben este payload y le anteponen su propio host a `imagenUrl`;
+    reescribirla les daría "https://host/https://host/images/...".
     """
     minuscula = texto.lower()
     encontrados = []
@@ -142,6 +172,7 @@ def mencionados(texto: str, productos: list[dict]) -> list[dict]:
                 "nombre": nombre,
                 "precio": p.get("precio"),
                 "imagenUrl": p.get("imagenUrl"),
+                "imagenAbsoluta": url_imagen(p.get("imagenUrl")),
                 "disponible": p.get("disponible", True),
             })
     return encontrados

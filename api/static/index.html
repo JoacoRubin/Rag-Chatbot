@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RAG Chatbot · Demo</title>
+  <title>RAG Chatbot · Hermanos Jota</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -15,6 +15,7 @@
       --accent-hover: #4f46e5;
       --border: #334155;
       --ok: #34d399;
+      --warn: #f87171;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -103,8 +104,9 @@
       white-space: pre-wrap;
     }
     .loading { color: var(--muted); font-style: italic; }
-    .sources { margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
-    .sources-title { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.5rem; }
+    /* Bloque genérico bajo la respuesta: fuentes, productos y sugerencias. */
+    .bloque { margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
+    .bloque-title { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.5rem; }
     .src {
       display: inline-block;
       background: var(--card-2);
@@ -127,6 +129,14 @@
     .src-pct { font-size: 0.78rem; color: var(--accent); font-family: ui-monospace, monospace; flex-shrink: 0; }
     .bar { height: 7px; background: var(--card-2); border-radius: 999px; overflow: hidden; margin: 0.4rem 0; }
     .bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--ok)); border-radius: 999px; transition: width 0.5s ease; }
+    /* Tarjetas de producto: lo que el bot recomendó, traído del catálogo en vivo. */
+    .productos { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 0.7rem; }
+    .prod { background: var(--card-2); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    .prod img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; background: var(--bg); }
+    .prod-body { padding: 0.55rem 0.7rem; }
+    .prod-nombre { font-size: 0.85rem; font-weight: 600; line-height: 1.3; }
+    .prod-precio { font-size: 0.9rem; color: var(--ok); font-family: ui-monospace, monospace; margin-top: 0.25rem; }
+    .prod-agotado { font-size: 0.72rem; color: var(--warn); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 0.25rem; }
     footer { text-align: center; margin-top: 2rem; color: var(--muted); font-size: 0.82rem; }
     footer a { color: var(--accent); text-decoration: none; }
   </style>
@@ -134,18 +144,20 @@
 <body>
   <div class="wrap">
     <header>
-      <h1>RAG Chatbot <span class="tag">· NimbusData</span></h1>
-      <p class="sub">Preguntá en lenguaje natural. Las respuestas salen SOLO de los documentos — con sus fuentes.</p>
+      <h1>RAG Chatbot <span class="tag">· Hermanos Jota</span></h1>
+      <p class="sub">Preguntá en lenguaje natural. Las respuestas salen SOLO de las fuentes — con su trazabilidad.</p>
     </header>
 
     <div class="context">
-      Esta demo responde sobre <b>NimbusData</b>, una empresa ficticia de Data &amp; AI Engineering.
-      La IA no inventa: si algo no está en los documentos, lo dice. Probá con un ejemplo:
+      Esta demo es el asistente de <b>Hermanos Jota</b>, una mueblería argentina de madera maciza.
+      Responde con dos fuentes: las <b>políticas</b> de la tienda (envíos, garantía, pagos) indexadas
+      en la base vectorial, y el <b>catálogo en vivo</b> que se lee de la API de productos en cada
+      consulta. La IA no inventa: si algo no está en esas fuentes, lo dice. Probá con un ejemplo:
       <div class="examples" id="examples">
-        <span class="chip">¿Cuántos días de vacaciones tengo?</span>
-        <span class="chip">¿Cuáles son los límites del plan Free?</span>
-        <span class="chip">¿Qué diferencia hay entre search y ask?</span>
-        <span class="chip">¿Por qué usar RAG en vez de solo un LLM?</span>
+        <span class="chip">¿Cuánto tarda y cuánto sale el envío a CABA?</span>
+        <span class="chip">¿Qué cubre la garantía y por cuánto tiempo?</span>
+        <span class="chip">¿Puedo devolver un mueble hecho a medida?</span>
+        <span class="chip">¿Cuál es el sillón más caro del catálogo?</span>
       </div>
     </div>
 
@@ -174,6 +186,50 @@
       return d.innerHTML;
     }
 
+    const pesos = new Intl.NumberFormat("es-AR", {
+      style: "currency", currency: "ARS", maximumFractionDigits: 0
+    });
+
+    // Productos que el bot nombró, resueltos contra el catálogo EN VIVO por el
+    // backend (`catalog.mencionados`). No es una segunda llamada al LLM: el
+    // modelo ya escribió los nombres y el backend los reconoció.
+    function renderProductos(productos) {
+      if (!productos || !productos.length) return "";
+      let html = '<div class="bloque"><div class="bloque-title">Productos del catálogo</div><div class="productos">';
+      for (const p of productos) {
+        // `imagenAbsoluta` viene vacía si el backend no tiene CATALOG_IMAGE_BASE.
+        // La tarjeta se dibuja igual: sin foto es aceptable, con foto rota no.
+        // onerror saca el <img> si la URL termina en 404, por el mismo motivo.
+        const img = p.imagenAbsoluta
+          ? '<img src="' + escapeHtml(p.imagenAbsoluta) + '" alt="' + escapeHtml(p.nombre) +
+            '" loading="lazy" onerror="this.remove()" />'
+          : "";
+        const precio = typeof p.precio === "number"
+          ? '<div class="prod-precio">' + pesos.format(p.precio) + "</div>" : "";
+        const agotado = p.disponible === false
+          ? '<div class="prod-agotado">Sin stock</div>' : "";
+        html += '<div class="prod">' + img +
+                  '<div class="prod-body">' +
+                    '<div class="prod-nombre">' + escapeHtml(p.nombre) + "</div>" +
+                    precio + agotado +
+                  "</div>" +
+                "</div>";
+      }
+      return html + "</div></div>";
+    }
+
+    // Preguntas de seguimiento. Las genera Gemini DENTRO de la misma llamada que
+    // la respuesta (cuesta cero cuota extra), así que no mostrarlas era tirar algo
+    // que ya estaba pago. Reusan `.chip`: se clickean igual que los ejemplos.
+    function renderSugerencias(sugerencias) {
+      if (!sugerencias || !sugerencias.length) return "";
+      let html = '<div class="bloque"><div class="bloque-title">Seguí preguntando</div><div class="examples">';
+      for (const s of sugerencias) {
+        html += '<span class="chip">' + escapeHtml(s) + "</span>";
+      }
+      return html + "</div></div>";
+    }
+
     function renderSources(sources) {
       if (!sources || !sources.length) return "";
       // Score de relevancia: menor distancia = fragmento más parecido a la pregunta.
@@ -182,7 +238,7 @@
       const dMin = Math.min(...dists), dMax = Math.max(...dists);
       const score = d => (dMax === dMin ? 1 : 0.3 + 0.7 * (dMax - d) / (dMax - dMin));
 
-      let html = '<div class="sources"><div class="sources-title">Fragmentos recuperados · relevancia</div>';
+      let html = '<div class="bloque"><div class="bloque-title">Fragmentos recuperados · relevancia</div>';
       for (const s of sources) {
         const pct = Math.round(score(s.distancia) * 100);
         let snippet = "";
@@ -234,7 +290,7 @@
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
-        let buffer = "", texto = "", sources = [];
+        let buffer = "", texto = "", sources = [], productos = [], sugerencias = [];
         botMsg.textContent = "";                         // arranca vacío y se va llenando
 
         while (true) {
@@ -252,10 +308,15 @@
               botMsg.scrollIntoView({ block: "end" });
             } else if (ev.type === "sources") {
               sources = ev.sources;
+            } else if (ev.type === "productos") {
+              productos = ev.productos;
+            } else if (ev.type === "suggestions") {
+              sugerencias = ev.suggestions;
             }
           }
         }
-        botMsg.innerHTML = escapeHtml(texto) + renderSources(sources);
+        botMsg.innerHTML = escapeHtml(texto) + renderProductos(productos) +
+                           renderSugerencias(sugerencias) + renderSources(sources);
         historial.push({ pregunta: pregunta, respuesta: texto });   // recuerda el turno
       } catch (e) {
         botMsg.innerHTML = '<span class="loading">Ups: ' + escapeHtml(e.message) + "</span>";
@@ -267,11 +328,14 @@
 
     btn.addEventListener("click", preguntar);
     q.addEventListener("keydown", (e) => { if (e.key === "Enter") preguntar(); });
-    document.getElementById("examples").addEventListener("click", (e) => {
-      if (e.target.classList.contains("chip")) {
-        q.value = e.target.textContent.trim();
-        preguntar();
-      }
+
+    // Delegación en el documento y no en #examples: los chips de sugerencia se
+    // inyectan dentro de #chat DESPUÉS de cada respuesta, así que un listener
+    // atado a un contenedor fijo no los vería. Un solo handler cubre los dos.
+    document.addEventListener("click", (e) => {
+      if (!e.target.classList.contains("chip")) return;
+      q.value = e.target.textContent.trim();
+      preguntar();
     });
   </script>
 </body>

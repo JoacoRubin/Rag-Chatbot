@@ -125,6 +125,79 @@ def test_mencionados_expone_disponible_no_stock():
     assert "stock" not in encontrados[0]
 
 
+# ─── URL absoluta de la imagen ────────────────────────────────────────────────
+# La API de productos devuelve `imagenUrl` RELATIVA ("/images/x.png"), resuelta
+# contra el sitio público de la tienda — no contra la API. Verificado: en el host
+# de la API esa ruta da 404; en el del sitio, 200. Por eso hace falta una base
+# aparte y NO se puede derivar del origen de CATALOG_API_URL.
+
+
+def test_imagen_absoluta_se_arma_con_la_base_configurada(monkeypatch):
+    monkeypatch.setattr(catalog.config, "CATALOG_IMAGE_BASE", "https://tienda.example")
+    encontrados = catalog.mencionados("El Sillón Copacabana", PRODUCTOS)
+    assert encontrados[0]["imagenAbsoluta"] == "https://tienda.example/images/copacabana.png"
+
+
+def test_imagen_url_original_queda_intacta(monkeypatch):
+    """Contrato con el proxy que ya consume este payload: `imagenUrl` NO se toca.
+
+    El campo absoluto es ADITIVO. Si mutáramos `imagenUrl`, un consumidor que ya
+    le antepone su propio host generaría 'https://host/https://host/images/...'."""
+    monkeypatch.setattr(catalog.config, "CATALOG_IMAGE_BASE", "https://tienda.example")
+    encontrados = catalog.mencionados("El Sillón Copacabana", PRODUCTOS)
+    assert encontrados[0]["imagenUrl"] == "/images/copacabana.png"
+
+
+def test_imagen_absoluta_vacia_si_no_hay_base(monkeypatch):
+    """Sin base configurada la feature queda apagada: mejor sin foto que rota."""
+    monkeypatch.setattr(catalog.config, "CATALOG_IMAGE_BASE", "")
+    encontrados = catalog.mencionados("El Sillón Copacabana", PRODUCTOS)
+    assert encontrados[0]["imagenAbsoluta"] == ""
+
+
+def test_imagen_absoluta_vacia_si_el_producto_no_tiene_imagen(monkeypatch):
+    monkeypatch.setattr(catalog.config, "CATALOG_IMAGE_BASE", "https://tienda.example")
+    producto = [{"nombre": "Butaca Mendoza", "precio": 95000}]
+    encontrados = catalog.mencionados("Quiero la Butaca Mendoza", producto)
+    assert encontrados[0]["imagenAbsoluta"] == ""
+
+
+def test_imagen_ya_absoluta_se_respeta(monkeypatch):
+    """Si la API algún día devuelve URLs absolutas (o un CDN), no las tocamos."""
+    monkeypatch.setattr(catalog.config, "CATALOG_IMAGE_BASE", "https://tienda.example")
+    producto = [{"nombre": "Mesa Pampa", "imagenUrl": "https://cdn.example/pampa.png"}]
+    encontrados = catalog.mencionados("La Mesa Pampa", producto)
+    assert encontrados[0]["imagenAbsoluta"] == "https://cdn.example/pampa.png"
+
+
+def test_imagen_absoluta_no_duplica_la_barra(monkeypatch):
+    """Base con barra final + ruta con barra inicial no puede dar '//images'."""
+    monkeypatch.setattr(catalog.config, "CATALOG_IMAGE_BASE", "https://tienda.example/")
+    encontrados = catalog.mencionados("El Sillón Copacabana", PRODUCTOS)
+    assert encontrados[0]["imagenAbsoluta"] == "https://tienda.example/images/copacabana.png"
+
+
+def test_imagen_absoluta_codifica_espacios_y_acentos(monkeypatch):
+    """Caso REAL del catálogo: '/images/Sillón Copacabana.png'.
+
+    Sin codificar, el espacio rompe la URL. Verificado contra el sitio real: la
+    forma percent-encoded devuelve 200."""
+    monkeypatch.setattr(catalog.config, "CATALOG_IMAGE_BASE", "https://tienda.example")
+    producto = [{"nombre": "Sillón Copacabana", "imagenUrl": "/images/Sillón Copacabana.png"}]
+    encontrados = catalog.mencionados("El Sillón Copacabana", producto)
+    assert encontrados[0]["imagenAbsoluta"] == (
+        "https://tienda.example/images/Sill%C3%B3n%20Copacabana.png"
+    )
+
+
+def test_imagen_absoluta_no_re_codifica_lo_ya_codificado(monkeypatch):
+    """Un '%20' que ya viene codificado no puede volverse '%2520'."""
+    monkeypatch.setattr(catalog.config, "CATALOG_IMAGE_BASE", "https://tienda.example")
+    producto = [{"nombre": "Mesa Pampa", "imagenUrl": "/images/Mesa%20Pampa.png"}]
+    encontrados = catalog.mencionados("La Mesa Pampa", producto)
+    assert encontrados[0]["imagenAbsoluta"] == "https://tienda.example/images/Mesa%20Pampa.png"
+
+
 # ─── fetch(): comportamiento sin red ──────────────────────────────────────────
 
 def test_fetch_apagado_si_no_hay_url(monkeypatch):

@@ -5,56 +5,104 @@
 # parecida es la que genera el LLM).
 #
 # `fuente_esperada: null` marca un caso NEGATIVO: la pregunta NO está en los
-# documentos y el RAG debe cortar por umbral de relevancia y no inventar.
+# documentos y el RAG debe negarse a responder en vez de inventar.
 #
-# Nota: las `fuente_esperada` usan el nombre de archivo local (ingesta desde
-# docs/). Si se ingesta desde GCS con prefijos distintos, ajustar acá.
+# Reglas para no dejarlo podrir (las cuida tests/test_golden_set.py):
+#   - Toda `fuente_esperada` tiene que existir en `config.DOCS_DIR`. Si migrás de
+#     corpus, este archivo migra con él o el eval mide un corpus fantasma.
+#   - La `respuesta_esperada` de los casos negativos tiene que ser EXACTAMENTE
+#     `generation.MENSAJE_SIN_CONTEXTO`. Si no, una respuesta correcta puntúa
+#     mal solo porque el mensaje de fallback cambió de redacción.
+#
+# Nota sobre el doc 05 (FAQ): resume a propósito lo que dicen 02, 03 y 04. Varios
+# casos podrían legítimamente recuperarlo; se apunta al documento de política
+# (el que tiene el detalle completo), no al resumen.
 
 casos:
-  # ── Documento 01: manual de onboarding (RRHH / People) ──────────────────────
-  - pregunta: "¿Cuántos días de vacaciones por año tengo en NimbusData?"
-    fuente_esperada: "01-manual-onboarding-nimbusdata.txt"
+  # ── Documento 01: la empresa, showroom, fabricación a medida ────────────────
+  - pregunta: "¿Dónde queda el showroom y en qué horarios atienden?"
+    fuente_esperada: "01-sobre-hermanos-jota.txt"
     respuesta_esperada: >-
-      21 días hábiles al año, sin importar la antigüedad. A partir del quinto año
-      se suman 5 días por año, hasta un tope de 31 días.
+      En Av. San Juan 2847, barrio de San Cristóbal, CABA. Atiende de lunes a
+      viernes de 9:00 a 18:00 y sábados de 10:00 a 13:00. Domingos y feriados
+      cerrado.
 
-  - pregunta: "¿Con cuánta anticipación tengo que pedir las vacaciones?"
-    fuente_esperada: "01-manual-onboarding-nimbusdata.txt"
+  - pregunta: "¿Qué seña piden para empezar a fabricar un mueble a medida?"
+    fuente_esperada: "01-sobre-hermanos-jota.txt"
     respuesta_esperada: >-
-      Con un mínimo de 15 días corridos de anticipación, a través de NimbusPeople,
-      y las aprueba tu líder directo.
+      Una seña del 50% para iniciar la producción. La fabricación a medida demora
+      entre 30 y 45 días hábiles.
 
-  - pregunta: "¿Qué presupuesto anual de capacitación ofrece la empresa?"
-    fuente_esperada: "01-manual-onboarding-nimbusdata.txt"
+  # ── Documento 02: envíos y entregas ─────────────────────────────────────────
+  - pregunta: "¿Cuánto cuesta el envío a GBA?"
+    fuente_esperada: "02-envios-y-entregas.txt"
     respuesta_esperada: >-
-      USD 1.500 por persona por año, aplicable a cursos, certificaciones, libros
-      o conferencias relacionados con tu rol o plan de carrera.
+      GBA tiene un costo fijo de $12.000, sin importar el monto de la compra.
 
-  - pregunta: "¿Cuántos días de licencia por mudanza hay?"
-    fuente_esperada: "01-manual-onboarding-nimbusdata.txt"
-    respuesta_esperada: "2 días hábiles por año."
-
-  # ── Documento 03: FAQ de soporte (técnico) ──────────────────────────────────
-  - pregunta: "¿Qué diferencia hay entre /search y /ask?"
-    fuente_esperada: "03-nimbusflow-faq-soporte.txt"
+  - pregunta: "¿Qué hago si el mueble me llega dañado por el transporte?"
+    fuente_esperada: "02-envios-y-entregas.txt"
     respuesta_esperada: >-
-      /search hace solo búsqueda semántica y devuelve los fragmentos más
-      relevantes. /ask hace el RAG completo: recupera los fragmentos y genera una
-      respuesta redactada por un LLM, citando las fuentes.
+      Revisalo delante del transportista y, si notás un daño, dejalo asentado en
+      el remito y avisanos dentro de las 48 horas con fotos. Gestionamos el
+      reemplazo o la reparación sin costo.
 
-  - pregunta: "¿Qué formatos de documento puedo ingestar?"
-    fuente_esperada: "03-nimbusflow-faq-soporte.txt"
+  - pregunta: "¿El mueble llega armado?"
+    fuente_esperada: "02-envios-y-entregas.txt"
     respuesta_esperada: >-
-      PDF y texto plano (.txt). El soporte para .docx y HTML está en el roadmap
-      para el segundo trimestre de 2026.
+      En CABA y GBA la entrega incluye el armado sin costo adicional. Al interior
+      los muebles viajan desarmados o semi-armados, con instrucciones y la
+      tornillería incluidas.
 
-  - pregunta: "¿Qué pasa si supero mi cuota diaria de /ask en el plan Free?"
-    fuente_esperada: "03-nimbusflow-faq-soporte.txt"
+  # ── Documento 03: garantía y cuidado ────────────────────────────────────────
+  - pregunta: "¿La garantía cubre el daño por dejar el mueble al sol?"
+    fuente_esperada: "03-garantia-y-cuidado.txt"
     respuesta_esperada: >-
-      En el plan Free, las llamadas excedentes se rechazan con un error 429 hasta
-      que la cuota se reinicia al día siguiente.
+      No. La garantía no cubre la exposición prolongada al sol directo, la humedad
+      extrema ni las fuentes de calor, que pueden decolorar o deformar la madera.
 
-  # ── Caso NEGATIVO: fuera de los documentos ──────────────────────────────────
+  - pregunta: "¿Cada cuánto hay que pasarle cera o aceite a la madera?"
+    fuente_esperada: "03-garantia-y-cuidado.txt"
+    respuesta_esperada: >-
+      Una o dos veces al año, para nutrir la terminación. Conviene consultar cuál
+      es el producto adecuado según la madera de la pieza.
+
+  # ── Documento 04: pagos, cambios y devoluciones ─────────────────────────────
+  - pregunta: "¿Hay descuento si pago por transferencia bancaria?"
+    fuente_esperada: "04-pagos-cambios-devoluciones.txt"
+    respuesta_esperada: >-
+      Sí, 10% de descuento sobre el precio de lista pagando por transferencia
+      bancaria.
+
+  - pregunta: "¿Cuántos días tengo para arrepentirme de una compra hecha por la web?"
+    fuente_esperada: "04-pagos-cambios-devoluciones.txt"
+    respuesta_esperada: >-
+      10 días corridos desde la entrega, sin necesidad de justificar el motivo,
+      por la Ley de Defensa del Consumidor. El producto debe estar sin uso y en su
+      embalaje original.
+
+  - pregunta: "¿Puedo devolver un mueble hecho a medida?"
+    fuente_esperada: "04-pagos-cambios-devoluciones.txt"
+    respuesta_esperada: >-
+      No. Los muebles a medida, por ser productos personalizados, no admiten
+      cambio ni devolución una vez iniciada la producción.
+
+  # ── Documento 05: FAQ (formato pregunta/respuesta) ──────────────────────────
+  - pregunta: "¿Los muebles son de madera maciza de verdad?"
+    fuente_esperada: "05-preguntas-frecuentes.txt"
+    respuesta_esperada: >-
+      Sí, se trabaja con maderas nobles como paraíso, petiribí y guatambú. Es un
+      material vivo: puede tener pequeñas variaciones de veta y color, propias de
+      la madera real.
+
+  # ── Casos NEGATIVOS: fuera del alcance de las fuentes ───────────────────────
+  # El primero es obviamente ajeno. El segundo es el interesante: menciona San
+  # Cristóbal, así que el retrieval SÍ va a traer los chunks del showroom con
+  # buena similitud. Mide lo que de verdad importa — que tener contexto parecido
+  # no alcance para que el modelo se ponga a inventar.
   - pregunta: "¿Quién ganó el mundial de fútbol de 2022?"
     fuente_esperada: null
-    respuesta_esperada: "Esa información no está en los documentos disponibles."
+    respuesta_esperada: "Con eso no te puedo ayudar, pero sí con envíos, garantía, pagos, cuidado de los muebles y el catálogo. ¿Querés que veamos algo de eso?"
+
+  - pregunta: "¿Me recomendás algún restaurante para comer cerca del showroom de San Cristóbal?"
+    fuente_esperada: null
+    respuesta_esperada: "Con eso no te puedo ayudar, pero sí con envíos, garantía, pagos, cuidado de los muebles y el catálogo. ¿Querés que veamos algo de eso?"

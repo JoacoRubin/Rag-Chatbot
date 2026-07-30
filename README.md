@@ -7,23 +7,36 @@ integra **Data Engineering**, **AI Engineering** y **Cloud / DevOps**.
 
 ## 🚀 Demo en vivo
 
-**API pública:** https://rag-api-505192322875.southamerica-east1.run.app/docs
+**Chat web:** https://rag-api-505192322875.southamerica-east1.run.app/
+· **Swagger:** [`/docs`](https://rag-api-505192322875.southamerica-east1.run.app/docs)
 
-Probá `POST /ask` desde el Swagger (ej: *"¿Cuántos días de vacaciones tengo?"*). Cada
-respuesta incluye las **fuentes** de las que salió (trazabilidad).
+El corpus cargado es el de **Hermanos Jota**, una mueblería: políticas de envíos, garantía,
+pagos y devoluciones. Probá con *"¿Qué cubre la garantía?"* o *"¿Cuál es el sillón más caro
+del catálogo?"*. Cada respuesta incluye las **fuentes** de las que salió (trazabilidad).
 
 ## Arquitectura
 
 ```
-docs (Cloud Storage) ──▶ ingest ──▶ Chroma ──▶ FastAPI /ask ──▶ Gemini ──▶ respuesta + fuentes
-                      chunk+embeddings  (vector store)   retrieval    (grounded)
+docs (Cloud Storage) ──▶ ingest ──▶ Chroma ──┐
+                   chunk+embeddings          ├──▶ FastAPI /ask ──▶ Gemini ──▶ respuesta
+API de productos ────────────────────────────┘      retrieval      (grounded)   + fuentes
+        (catálogo en vivo)
 ```
 
-- **Ingesta desacoplada** — lee documentos desde **Cloud Storage** (o `docs/` local), los
-  divide en chunks respetando líneas, genera embeddings con `sentence-transformers` y los
-  persiste en **Chroma**. El pipeline de datos corre separado del deploy.
-- **Retrieval + LLM grounded** — `POST /ask` recupera los chunks más relevantes, arma un
-  prompt con ese contexto y llama a **Gemini**. Responde SOLO desde los documentos.
+- **Ingesta desacoplada** — lee documentos desde **Cloud Storage** (o la carpeta local de
+  `DOCS_DIR`), los divide en chunks respetando líneas, genera embeddings con
+  `sentence-transformers` y los persiste en **Chroma**. El pipeline de datos corre separado
+  del deploy.
+- **Retrieval híbrido** — combina similitud semántica (embeddings) con BM25 (palabras
+  exactas) vía *Reciprocal Rank Fusion*, y reordena con **MMR** para que una pregunta de
+  varios temas traiga contexto de cada uno, no cinco fragmentos del dominante.
+- **Dos fuentes de contexto** — los documentos resuelven *"¿qué dice la política sobre X?"*;
+  el **catálogo en vivo** (API de productos, completo en el prompt) resuelve *"¿cuál es el
+  más caro?"*, que el retrieval no puede contestar: trae los K más parecidos, no el máximo
+  de una columna. Si la API de productos se cae, el bot sigue respondiendo políticas.
+- **LLM grounded** — `POST /ask` arma el prompt con ese contexto y llama a **Gemini**.
+  Responde SOLO desde las fuentes; si algo no está, lo dice. `POST /ask/stream` devuelve lo
+  mismo token a token (SSE), más los productos recomendados y preguntas de seguimiento.
 - **Deploy** — imagen Docker en **Cloud Run** (São Paulo), buildeada con **Cloud Build**,
   API key gestionada en **Secret Manager**.
 
@@ -44,20 +57,24 @@ docs (Cloud Storage) ──▶ ingest ──▶ Chroma ──▶ FastAPI /ask �
 python -m venv .venv && .venv\Scripts\activate     # Windows PowerShell
 pip install -e .
 cp .env.example .env                                # completar GEMINI_API_KEY
-python scripts/run_ingest.py                        # ingesta (docs/ local)
-uvicorn api.main:app --reload                       # http://127.0.0.1:8000/docs
+python scripts/run_ingest.py                        # ingesta (docs-hermanos-jota/ local)
+uvicorn api.main:app --reload                       # http://127.0.0.1:8000
+pytest -q                                           # suite de tests
 ```
 
-Origen flexible: por defecto lee `docs/`; con la variable `GCS_BUCKET` seteada, lee de
-Cloud Storage — mismo código, sin cambios.
+Origen flexible: por defecto lee la carpeta de `DOCS_DIR`; con `GCS_BUCKET` seteada, lee de
+Cloud Storage — mismo código, sin cambios. `DOCS_DIR` y `COLLECTION_NAME` se mueven en
+pareja: apuntarlos a dominios distintos ingesta un corpus adentro de la colección de otro.
 
 ## Estructura
 
 ```
-rag/       config · ingest · retrieval · generation   (núcleo importable)
-api/       main.py — FastAPI: POST /ask, GET /health
+rag/       config · ingest · retrieval · generation · catalog   (núcleo importable)
+api/       main.py — FastAPI: POST /ask, /ask/stream, GET /health
+api/static index.html — chat web servido desde la misma API (sin CORS)
 scripts/   run_ingest · query · ask                    (entry points de CLI)
-docs/      documentos a ingestar
+eval/      golden set + métricas de calidad del RAG (retrieval hit, LLM-as-judge)
+tests/     suite de tests (pytest)
 ```
 
 ## Qué demuestra

@@ -14,6 +14,13 @@ Sprint 5 por lo que efectivamente está corriendo.
 > que contenga espacios (`--schedule='*/10 * * * *'`, filtros de `logging read`
 > con `AND`, `--display-name` con espacios). Si pasa, invocar por PowerShell:
 > `powershell -NoProfile -Command "& 'C:\...\gcloud.cmd' <args>"`
+>
+> **Los bloques de abajo están en sintaxis bash.** La `\` al final de línea es
+> continuación de bash y PowerShell NO la entiende: devuelve
+> `ERROR: unrecognized arguments: \`. Pegá el comando en UNA sola línea (o usá
+> backtick `` ` `` como continuación). Y envolvé los pares `CLAVE=valor` en
+> comillas simples: un token generado con `secrets.token_urlsafe` puede empezar
+> con `-` y sin comillas se parsea como si fuera otra flag.
 
 ---
 
@@ -52,7 +59,19 @@ Variables actuales:
 | `GEMINI_API_KEY` | Secret Manager (`gemini-api-key`) |
 | `COLLECTION_NAME` | `hermanos-jota` |
 | `CATALOG_API_URL` | backend de la mueblería, `/api/productos` |
+| `CATALOG_IMAGE_BASE` | sitio público de la tienda (Netlify) |
 | `RAG_API_KEY` | token de servicio (ver `CLAUDE.md`) |
+
+`CATALOG_IMAGE_BASE` apunta al **sitio**, no al backend: la API de productos devuelve
+`imagenUrl` relativa (`/images/X.png`) y esa ruta solo existe en el sitio público
+—contra el host de la API da 404—. Sin esta variable el servicio funciona igual, pero
+las tarjetas de producto del chat salen sin foto:
+
+```bash
+gcloud run services update rag-api \
+  --region=southamerica-east1 \
+  --update-env-vars CATALOG_IMAGE_BASE=https://<sitio-de-la-tienda>
+```
 
 ## 3. Topes de escala (límite de gasto)
 

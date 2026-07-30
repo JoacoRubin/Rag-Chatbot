@@ -15,6 +15,7 @@ Nota de escala: a nivel portfolio (cientos de chunks) cargar toda la colección 
 memoria y rankearla en Python es barato y da control total. A gran escala
 convendría empujar el hybrid al vector store (o un índice BM25 dedicado).
 """
+import hashlib
 import re
 from functools import lru_cache
 
@@ -60,6 +61,21 @@ def _corpus() -> dict:
         "embs": [np.asarray(e, dtype=float) for e in data["embeddings"]],
         "metas": data["metadatas"],
     }
+
+
+@lru_cache(maxsize=1)
+def huella_corpus() -> str:
+    """
+    Hash corto del corpus indexado (ids + textos).
+
+    Lo usa la clave del cache de respuestas. Sin esto, una respuesta cacheada
+    sigue sirviéndose aunque los documentos hayan cambiado: el cache estaría
+    mintiendo sobre una fuente que ya no existe. La clave tiene que nombrar TODO
+    aquello de lo que depende la respuesta, y el corpus es una de esas cosas.
+    """
+    corpus = _corpus()
+    material = "|".join(corpus["ids"]) + "|" + "|".join(corpus["docs"])
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:12]
 
 
 def _tokenizar(texto: str) -> list[str]:

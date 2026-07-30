@@ -19,6 +19,7 @@ no entra en el prompt y ahí sí haría falta tool calling o filtrado previo.
 """
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -79,11 +80,41 @@ def fetch(forzar: bool = False) -> list[dict]:
         return _cache[1] if _cache else []
 
 
+# Secuencias con las que se ESTRUCTURA el prompt: los rótulos que separan las
+# fuentes y el delimitador que corta las sugerencias. Si un texto de afuera las
+# puede escribir, fabrica una sección entera o rompe el parseo de la respuesta.
+_ESTRUCTURALES = re.compile(r"={3,}|#{3,}")
+
+
+def limpiar(valor) -> str:
+    """
+    Sanea un texto que viene de AFUERA antes de meterlo en el prompt.
+
+    El catálogo es la única fuente del contexto que no controlamos: llega de una
+    API externa. Esto no intenta adivinar intenciones (filtrar "palabras malas"
+    se esquiva siempre); hace algo más chico y más sólido: le saca la capacidad
+    de FALSIFICAR LA ESTRUCTURA del prompt, y lo acota de tamaño.
+
+    Sin esto, una descripción de producto con `=== CATÁLOGO COMPLETO ===` adentro
+    se lee igual que una sección real, y una con `###SUGERENCIAS###` parte la
+    respuesta al medio.
+    """
+    if valor is None:
+        return ""
+    texto = str(valor)
+    # Caracteres de control (menos tab y salto de línea): ruido invisible.
+    texto = "".join(c for c in texto if c in "\t\n" or ord(c) >= 32)
+    texto = _ESTRUCTURALES.sub("-", texto)
+    if len(texto) > config.CATALOG_MAX_CAMPO_CHARS:
+        texto = texto[:config.CATALOG_MAX_CAMPO_CHARS] + "…"
+    return texto.strip()
+
+
 def _linea_detalles(detalles) -> str:
     """Aplana el dict de `detalles` (medidas, materiales...) en una sola línea."""
     if not isinstance(detalles, dict):
         return ""
-    return " | ".join(f"{k}: {v}" for k, v in detalles.items() if v)
+    return " | ".join(f"{limpiar(k)}: {limpiar(v)}" for k, v in detalles.items() if v)
 
 
 def formatear(productos: list[dict]) -> str:
@@ -111,14 +142,14 @@ def formatear(productos: list[dict]) -> str:
         if not disponible:
             disponibilidad = "SIN STOCK"
         elif p.get("lowStockMessage"):
-            disponibilidad = f"Stock: {p['lowStockMessage']}"
+            disponibilidad = f"Stock: {limpiar(p['lowStockMessage'])}"
         else:
             disponibilidad = "Stock: disponible"
         campos = [
-            f"[Producto] {nombre}",
+            f"[Producto] {limpiar(nombre)}",
             f"Precio: {precio} ARS" if precio is not None else "",
             disponibilidad,
-            p.get("descripcion", "").strip(),
+            limpiar(p.get("descripcion", "")),
             _linea_detalles(p.get("detalles")),
         ]
         bloques.append("\n".join(c for c in campos if c))

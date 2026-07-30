@@ -17,7 +17,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from rag import config, generation
 
@@ -39,8 +39,11 @@ async def log_requests(request: Request, call_next):
     inicio = time.perf_counter()
     respuesta = await call_next(request)
     ms = (time.perf_counter() - inicio) * 1000
-    logger.info("%s %s -> %s (%.0f ms)", request.method, request.url.path,
-                respuesta.status_code, ms)
+    # La IP va en el log a propósito: es la única forma de comprobar en producción
+    # que el limitador distingue visitantes de verdad y no está agrupando a todos
+    # bajo la IP del proxy de Cloud Run.
+    logger.info("%s %s -> %s (%.0f ms) ip=%s", request.method, request.url.path,
+                respuesta.status_code, ms, _ip_cliente(request))
     return respuesta
 
 
@@ -51,23 +54,66 @@ RATE_LIMIT = 20          # peticiones...
 RATE_WINDOW = 60         # ...por minuto, por IP
 _hits: dict = defaultdict(deque)
 
+# Cada cuántas peticiones se barren las IPs vencidas. `_hits` crece con cada IP
+# nueva y sus entradas solo se limpiaban si ESA misma IP volvía: un escaneo desde
+# miles de IPs distintas inflaba la memoria hasta que Cloud Run mataba la
+# instancia. La purga va acá y no en un cron porque el proceso tiene que
+# sostenerse solo, sin infraestructura extra.
+PURGA_CADA_N = 500
+_desde_ultima_purga = 0
 
-def _rate_ok(ip: str) -> bool:
+
+def _ip_cliente(request) -> str:
+    """
+    IP real del visitante, mirando detrás del proxy.
+
+    En Cloud Run el contenedor NO ve al visitante: ve al frontend de Google. Sin
+    leer `X-Forwarded-For`, TODAS las visitas comparten un único bucket y el
+    "rate limit por IP" es en realidad un límite global.
+
+    Se toma la ÚLTIMA entrada, no la primera, y eso es a propósito: la cabecera
+    la puede empezar el cliente, y la infraestructura AGREGA al final. Confiar en
+    la primera dejaría que un atacante rote IPs falsas y esquive el limitador
+    entero. (Si algún día se pone un balanceador delante, hay que correr el
+    índice tantos saltos como proxies confiables haya.)
+    """
+    reenviada = (getattr(request, "headers", {}) or {}).get("x-forwarded-for", "")
+    saltos = [t.strip() for t in reenviada.split(",") if t.strip()]
+    if saltos:
+        return saltos[-1]
+    return request.client.host if getattr(request, "client", None) else "desconocida"
+
+
+def _purgar_hits() -> None:
+    """Saca del contador las IPs cuya ventana ya venció (cota la memoria)."""
+    corte = time.time() - RATE_WINDOW
+    for ip in [ip for ip, q in _hits.items() if not q or q[-1] < corte]:
+        del _hits[ip]
+
+
+def _rate_ok(ip: str, limite: int = RATE_LIMIT) -> bool:
+    global _desde_ultima_purga
+
+    _desde_ultima_purga += 1
+    if _desde_ultima_purga >= PURGA_CADA_N:
+        _desde_ultima_purga = 0
+        _purgar_hits()
+
     ahora = time.time()
     q = _hits[ip]
     while q and q[0] < ahora - RATE_WINDOW:
         q.popleft()
-    if len(q) >= RATE_LIMIT:
+    if len(q) >= limite:
         return False
     q.append(ahora)
     return True
 
 
-def _limite_ok(ip: str) -> bool:
+def _limite_ok(ip: str, limite: int = RATE_LIMIT) -> bool:
     """Dispatch de backend: distribuido (Firestore) si está configurado, si no memoria."""
     if config.RATE_LIMIT_BACKEND == "firestore":
-        return ratelimit.allow_firestore(ip, limit=RATE_LIMIT, window=RATE_WINDOW)
-    return _rate_ok(ip)
+        return ratelimit.allow_firestore(ip, limit=limite, window=RATE_WINDOW)
+    return _rate_ok(ip, limite)
 
 
 # ─── Token de servicio: separa al backend de un visitante de la demo ──────────
@@ -116,24 +162,41 @@ def controlar_acceso(
     if config.RAG_REQUIRE_AUTH and not de_servicio:
         raise HTTPException(status_code=401, detail="Falta el token de servicio.")
 
+    # El carril de servicio tiene su PROPIO bucket, mucho más alto. No está
+    # exento: exento e ilimitado no son lo mismo, y un token filtrado sin techo
+    # vacía la cuota gratis de Gemini de una sentada. Bucket aparte para que el
+    # backend no compita con sus usuarios por el cupo de una sola IP.
     if de_servicio:
+        if not _limite_ok("__servicio__", config.RATE_LIMIT_SERVICIO):
+            raise HTTPException(
+                status_code=429, detail="Demasiadas peticiones, probá en un minuto."
+            )
         return True
 
-    if not _limite_ok(request.client.host if request.client else "?"):
+    if not _limite_ok(_ip_cliente(request)):
         raise HTTPException(
             status_code=429, detail="Demasiadas peticiones, probá en un minuto."
         )
     return False
 
 
+# ─── Límites del payload ──────────────────────────────────────────────────────
+# En una API REST común un string largo es solo un string largo. Acá TODO lo que
+# entra viaja al prompt de Gemini, así que un texto sin tope es cuota quemada.
+# Los límites se declaran en el modelo: FastAPI los rechaza con un 422 en el
+# borde, antes de que el texto toque el retrieval, el LLM o un log.
+
+
 class Turno(BaseModel):
-    pregunta: str
-    respuesta: str
+    pregunta: str = Field(max_length=config.MAX_TURNO_CHARS)
+    respuesta: str = Field(max_length=config.MAX_TURNO_CHARS)
 
 
 class Pregunta(BaseModel):
-    question: str
-    historial: list[Turno] = []
+    question: str = Field(max_length=config.MAX_QUESTION_CHARS)
+    # Se acotan las DOS dimensiones: pocos turnos pero gigantes es el mismo
+    # ataque que muchos turnos chicos, con otra forma.
+    historial: list[Turno] = Field(default=[], max_length=config.MAX_HISTORIAL_TURNOS)
 
 
 # Carpeta con el frontend estático. Se sirve desde la MISMA API, así la página y
@@ -161,8 +224,17 @@ def ask(payload: Pregunta, _acceso: bool = Depends(controlar_acceso)) -> dict:
         raise HTTPException(status_code=400, detail="La pregunta no puede estar vacía.")
     try:
         return generation.answer(pregunta)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error generando la respuesta: {e}")
+    except Exception:
+        # El texto de la excepción NO sale al cliente. Los SDKs meten en sus
+        # errores URLs internas, IDs de proyecto y fragmentos de la request; eso
+        # es un mapa del sistema regalado a cualquiera que sepa romperlo. Se
+        # loguea entero del lado del servidor —donde sí hace falta para
+        # diagnosticar— y afuera va un mensaje genérico.
+        logger.exception("Fallo generando la respuesta")
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudo generar la respuesta. Probá de nuevo en un momento.",
+        )
 
 
 @app.post("/ask/stream")
@@ -174,6 +246,24 @@ def ask_stream(
     if not pregunta:
         raise HTTPException(status_code=400, detail="La pregunta no puede estar vacía.")
     historial = [t.model_dump() for t in payload.historial]
-    return StreamingResponse(
-        generation.answer_stream(pregunta, historial), media_type="text/event-stream"
-    )
+    return StreamingResponse(_stream_protegido(pregunta, historial),
+                             media_type="text/event-stream")
+
+
+def _stream_protegido(pregunta: str, historial: list[dict]):
+    """
+    Envuelve el generador para que una excepción no viaje cruda por el socket.
+
+    En streaming las cabeceras ya salieron cuando aparece el error, así que no
+    hay 500 posible: lo único que se puede hacer es emitir un evento de error
+    prolijo y cerrar. Sin esto, el cliente ve la conexión cortarse sin motivo —o
+    peor, el texto de la excepción— y el front se queda colgado esperando.
+    """
+    import json
+
+    try:
+        yield from generation.answer_stream(pregunta, historial)
+    except Exception:
+        logger.exception("Fallo generando la respuesta (streaming)")
+        yield f"data: {json.dumps({'type': 'error', 'message': 'No se pudo generar la respuesta. Probá de nuevo en un momento.'})}\n\n"
+        yield 'data: {"type": "done"}\n\n'

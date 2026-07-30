@@ -136,8 +136,35 @@ CATALOG_TTL_SECONDS = int(os.getenv("CATALOG_TTL_SECONDS", "300"))
 # responde sin catálogo (y el prompt lo prohíbe inventar, ver AVISO_SIN_CATALOGO).
 CATALOG_TIMEOUT = float(os.getenv("CATALOG_TIMEOUT", "15"))
 
+# ─── Límites del payload (defensa de cuota) ───────────────────────────────────
+# En una API REST común un string largo es solo un string largo. Acá TODO lo que
+# entra termina adentro de un prompt que se paga, así que un texto sin tope es
+# cuota de Gemini quemada. Estos límites son la primera línea de defensa, y se
+# aplican en el borde HTTP (Pydantic) antes de tocar nada.
+MAX_QUESTION_CHARS = int(os.getenv("MAX_QUESTION_CHARS", "2000"))
+
+# Cuántos turnos previos se aceptan y cuánto puede pesar cada uno. Pocos turnos
+# pero gigantes es el mismo ataque con otra forma: hay que acotar las dos cosas.
+MAX_HISTORIAL_TURNOS = int(os.getenv("MAX_HISTORIAL_TURNOS", "8"))
+MAX_TURNO_CHARS = int(os.getenv("MAX_TURNO_CHARS", "2000"))
+
+# Tope por campo del catálogo. Es la única fuente del prompt que NO controlamos
+# (viene de una API externa): si ese backend se compromete, su texto entra crudo.
+CATALOG_MAX_CAMPO_CHARS = int(os.getenv("CATALOG_MAX_CAMPO_CHARS", "600"))
+
+# Techo del carril de servicio. Antes estaba EXENTO del limitador, y exento no es
+# lo mismo que ilimitado: si el token se filtra, alguien vacía la cuota gratis de
+# una sentada. Un techo generoso da el mismo beneficio (que el backend no compita
+# con sus propios usuarios por el bucket de una IP) sin dejar la puerta abierta.
+RATE_LIMIT_SERVICIO = int(os.getenv("RATE_LIMIT_SERVICIO", "300"))
+
 # ─── LLM (Google Gemini, tier gratis) ─────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+
+# Timeout de la llamada a Gemini, en MILISEGUNDOS (lo que espera el SDK). Sin
+# esto, una llamada colgada retiene el worker hasta el tope de Cloud Run (300s):
+# un worker tomado es un usuario menos atendido.
+GEMINI_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "60000"))
 # Alias '-latest': apunta siempre al flash-lite actual, así no se jubila de golpe
 # como los modelos de versión fija (ver bitácora, Sprint 3).
 GEMINI_MODEL = "gemini-flash-lite-latest"

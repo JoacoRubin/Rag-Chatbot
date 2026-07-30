@@ -6,7 +6,9 @@ API (el Express de la mueblería) de un visitante de la demo pública.
 
 Por qué existe: el backend llama desde UNA sola IP, así que sin token todos sus
 usuarios comparten el mismo bucket del rate limit por IP y se bloquean entre
-ellos. Con token queda exento, porque ese backend ya limita del lado suyo.
+ellos. Con token pasa a un bucket PROPIO y mucho más alto (no exento: ver
+`config.RATE_LIMIT_SERVICIO` y tests/test_seguridad_api.py — un token filtrado
+sin techo vaciaría la cuota gratis de Gemini de una sentada).
 """
 from collections import deque
 

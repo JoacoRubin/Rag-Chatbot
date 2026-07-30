@@ -27,7 +27,10 @@ from . import catalog, config, retrieval
 # Mensaje canónico cuando la respuesta no está en las fuentes. Vive en una
 # constante para que el LLM y el corte por umbral de relevancia devuelvan
 # EXACTAMENTE el mismo texto (consistencia para el usuario y para los tests).
-MENSAJE_SIN_CONTEXTO = "Esa información no está en los documentos disponibles."
+MENSAJE_SIN_CONTEXTO = (
+    "Con eso no te puedo ayudar, pero sí con envíos, garantía, pagos, cuidado de "
+    "los muebles y el catálogo. ¿Querés que veamos algo de eso?"
+)
 
 # Separador entre la respuesta y las preguntas sugeridas. Tiene que ser algo que
 # jamás aparezca en una respuesta natural, para poder cortar sin ambigüedad.

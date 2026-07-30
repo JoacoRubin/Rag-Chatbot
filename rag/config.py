@@ -74,6 +74,26 @@ MMR_LAMBDA = 0.6
 # atar el local a GCP: en local queda en memoria; el deploy puede optar a Firestore.
 RATE_LIMIT_BACKEND = os.getenv("RATE_LIMIT_BACKEND", "memory").strip().lower()
 
+# ─── Token de servicio ────────────────────────────────────────────────────────
+# Secreto compartido con el backend que consume esta API (el Express de la
+# mueblería, que la usa como gateway). NO cierra /ask: lo que hace es DISTINGUIR
+# a ese backend de un visitante de la demo pública.
+#
+# El motivo es concreto y se veía en producción: el backend llama desde UNA sola
+# IP —la de su servidor—, así que bajo el rate limit por IP TODOS sus usuarios
+# comparten un único bucket de RATE_LIMIT/minuto y se bloquean entre ellos. Con
+# el token queda exento, porque ese backend ya aplica su propio rate limiting
+# antes de reenviar la pregunta.
+#
+# Si queda vacío no hay canal de servicio y todo cliente cae en el carril
+# público. Nunca un default: un token por defecto es un token público.
+RAG_API_KEY = os.getenv("RAG_API_KEY", "").strip()
+
+# En 'true', /ask EXIGE el token y la demo pública deja de responder. Queda en
+# 'false' porque esa demo es parte de lo que el portfolio muestra; se pasa a
+# true el día que la API deje de ser una vidriera y sea solo infraestructura.
+RAG_REQUIRE_AUTH = os.getenv("RAG_REQUIRE_AUTH", "false").strip().lower() == "true"
+
 # ─── Generación ───────────────────────────────────────────────────────────────
 # Máximo de respuestas cacheadas en memoria. Una pregunta repetida no vuelve a
 # llamar a Gemini (ahorra cuota). Acotado para no crecer sin límite.

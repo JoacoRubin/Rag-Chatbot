@@ -10,11 +10,12 @@ Levantar en local:
 Docs interactivas (Swagger): http://127.0.0.1:8000/docs
 """
 import logging
+import secrets
 import time
 from collections import defaultdict, deque
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -69,6 +70,62 @@ def _limite_ok(ip: str) -> bool:
     return _rate_ok(ip)
 
 
+# ─── Token de servicio: separa al backend de un visitante de la demo ──────────
+# Ver `config.RAG_API_KEY` para el por qué. En corto: el backend llama desde una
+# sola IP, así que meterlo en el rate limit por IP hace que sus propios usuarios
+# compitan entre sí por un bucket compartido.
+
+
+def _token_valido(authorization: str | None) -> bool:
+    """True si la cabecera trae el token de servicio configurado."""
+    # Sin token configurado NADIE es cliente de servicio. Si no, un deploy que
+    # se olvidó la env var dejaría el rate limit desactivado para cualquiera que
+    # mandara un Bearer inventado.
+    if not config.RAG_API_KEY or not authorization:
+        return False
+
+    esquema, _, valor = authorization.partition(" ")
+    # El RFC 7235 declara el esquema insensible a mayúsculas, y los clientes HTTP
+    # no se ponen de acuerdo en cómo capitalizarlo.
+    if esquema.lower() != "bearer":
+        return False
+
+    # compare_digest y NO `==`: comparar strings corta en el primer byte distinto,
+    # y esa diferencia de tiempo permite reconstruir el token carácter por
+    # carácter desde afuera.
+    return secrets.compare_digest(valor, config.RAG_API_KEY)
+
+
+def controlar_acceso(
+    request: Request, authorization: str | None = Header(default=None)
+) -> bool:
+    """
+    Portero de /ask y /ask/stream. Devuelve True si es cliente de servicio.
+
+    Dos carriles:
+      - servicio (token válido): pasa sin tocar el rate limit por IP.
+      - público (la demo): pasa con el rate limit de siempre.
+
+    Con `RAG_REQUIRE_AUTH` en true el carril público desaparece y sin token es 401.
+    """
+    de_servicio = _token_valido(authorization)
+
+    # El 401 se levanta ANTES de tocar el limitador, a propósito: si consumiera
+    # cupo, alguien sin token podría vaciar el bucket de una IP legítima a fuerza
+    # de peticiones rechazadas.
+    if config.RAG_REQUIRE_AUTH and not de_servicio:
+        raise HTTPException(status_code=401, detail="Falta el token de servicio.")
+
+    if de_servicio:
+        return True
+
+    if not _limite_ok(request.client.host if request.client else "?"):
+        raise HTTPException(
+            status_code=429, detail="Demasiadas peticiones, probá en un minuto."
+        )
+    return False
+
+
 class Turno(BaseModel):
     pregunta: str
     respuesta: str
@@ -97,10 +154,8 @@ def health() -> dict:
 
 
 @app.post("/ask")
-def ask(payload: Pregunta, request: Request) -> dict:
+def ask(payload: Pregunta, _acceso: bool = Depends(controlar_acceso)) -> dict:
     """Recibe una pregunta, busca contexto y responde con Gemini (grounded)."""
-    if not _limite_ok(request.client.host if request.client else "?"):
-        raise HTTPException(status_code=429, detail="Demasiadas peticiones, probá en un minuto.")
     pregunta = payload.question.strip()
     if not pregunta:
         raise HTTPException(status_code=400, detail="La pregunta no puede estar vacía.")
@@ -111,10 +166,10 @@ def ask(payload: Pregunta, request: Request) -> dict:
 
 
 @app.post("/ask/stream")
-def ask_stream(payload: Pregunta, request: Request) -> StreamingResponse:
+def ask_stream(
+    payload: Pregunta, _acceso: bool = Depends(controlar_acceso)
+) -> StreamingResponse:
     """Igual que /ask pero en streaming (SSE): el texto llega token a token."""
-    if not _limite_ok(request.client.host if request.client else "?"):
-        raise HTTPException(status_code=429, detail="Demasiadas peticiones, probá en un minuto.")
     pregunta = payload.question.strip()
     if not pregunta:
         raise HTTPException(status_code=400, detail="La pregunta no puede estar vacía.")

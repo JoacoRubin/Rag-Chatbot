@@ -155,6 +155,57 @@ def _reintentar(fn, intentos: int = 6, dormir=time.sleep):
             dormir(5 * (intento + 1))
 
 
+def calibrar_umbral(casos: list[dict]) -> None:
+    """
+    Mide dónde cae `RETRIEVAL_MIN_SIMILARITY` frente al golden set. CERO cuota.
+
+    El umbral decide si el bot se niega a responder, y su valor venía de la
+    intuición: el comentario en `config.py` decía "es EMPÍRICO, se calibra con el
+    golden set" y nunca se había calibrado. Esto lo mide: para cada pregunta,
+    cuánto puntúa su MEJOR chunk, separando las que están dentro del alcance de
+    las que no.
+
+    Si los dos grupos se solapan, no hay umbral que sirva — y eso no es un
+    fracaso de la calibración, es el dato más útil que puede dar: dice que la
+    defensa contra las alucinaciones tiene que estar en otro lado (el grounding
+    del prompt), no acá.
+    """
+    dentro, fuera = [], []
+    for caso in casos:
+        if caso.get("origen") == "catalogo":
+            continue                    # su respuesta no sale de los documentos
+        query = generation._query_para_retrieval(caso["pregunta"], caso.get("historial"))
+        mejor = max(c["similitud"] for c in retrieval.search(query))
+        destino = fuera if caso.get("origen") == "ninguno" else dentro
+        destino.append((mejor, caso["pregunta"]))
+
+    dentro.sort()
+    fuera.sort()
+    print(f"\n== CALIBRACIÓN DEL UMBRAL (actual: {config.RETRIEVAL_MIN_SIMILARITY}) ==\n")
+    print(f"EN ALCANCE ({len(dentro)}) — las 3 más flojas, que son las que un")
+    print("umbral alto cortaría por error:")
+    for s, p in dentro[:3]:
+        print(f"   {s:.3f}  {p[:60]}")
+    print(f"   (mejor del grupo: {dentro[-1][0]:.3f})\n")
+    print(f"FUERA DE ALCANCE ({len(fuera)}) — deberían cortarse:")
+    for s, p in fuera:
+        marca = "PASA EL FILTRO" if s >= config.RETRIEVAL_MIN_SIMILARITY else "cortada"
+        print(f"   {s:.3f}  [{marca}]  {p[:52]}")
+
+    peor_dentro, mejor_fuera = dentro[0][0], fuera[-1][0]
+    print(f"\n  mínimo en alcance : {peor_dentro:.3f}")
+    print(f"  máximo fuera      : {mejor_fuera:.3f}")
+    if peor_dentro > mejor_fuera:
+        sugerido = (peor_dentro + mejor_fuera) / 2
+        print(f"  SEPARABLES → umbral sugerido: {sugerido:.3f} "
+              f"(margen {(peor_dentro - mejor_fuera) / 2:.3f})")
+    else:
+        print(f"  SE SOLAPAN por {mejor_fuera - peor_dentro:.3f} → ningún umbral "
+              f"separa los dos grupos.")
+        print("  El umbral es un filtro barato, NO la defensa contra alucinaciones:")
+        print("  eso lo sostiene el grounding del prompt.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evalúa el RAG contra el golden set.")
     parser.add_argument(
@@ -182,9 +233,18 @@ def main() -> None:
              "Sirve para iterar chunking, umbral, MMR o el hybrid todas las veces "
              "que haga falta, incluso con la cuota diaria agotada.",
     )
+    parser.add_argument(
+        "--calibrar-umbral", action="store_true", dest="calibrar_umbral",
+        help="Mide dónde cae RETRIEVAL_MIN_SIMILARITY frente al golden set y "
+             "sugiere un valor (o avisa si los grupos se solapan). Cero cuota.",
+    )
     args = parser.parse_args()
     if args.solo_retrieval and args.judge:
         parser.error("--solo-retrieval no genera respuestas: no hay nada que juzgar.")
+
+    if args.calibrar_umbral:
+        calibrar_umbral(cargar_golden(Path(__file__).parent / "golden_set.yaml"))
+        return
 
     casos = cargar_golden(Path(__file__).parent / "golden_set.yaml")
     modelo = retrieval._modelo()   # el MISMO modelo de embeddings del pipeline

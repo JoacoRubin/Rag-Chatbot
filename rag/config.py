@@ -63,8 +63,26 @@ RETRIEVAL_N_RESULTS = 5
 # Umbral mínimo de similitud (coseno, 0..1) entre la pregunta y el MEJOR chunk.
 # Si ningún chunk lo supera, la pregunta se considera fuera del alcance de los
 # documentos: no se llama al LLM y se responde el mensaje de "no disponible".
-# Mejora la calidad (no mete contexto irrelevante), ahorra cuota y evita
-# alucinaciones. Es EMPÍRICO: el valor fino se calibra con el golden set (Tier 1.1).
+#
+# CALIBRADO con el golden set (`python eval/run_eval.py --calibrar-umbral`, no
+# gasta cuota). El resultado obliga a corregir lo que este comentario decía antes:
+#
+#     preguntas EN alcance   → mejor similitud: mínimo 0.357, máximo 0.771
+#     preguntas FUERA        → 0.308 · 0.310 · 0.568
+#
+# Los conjuntos SE SOLAPAN. "¿Me recomendás un restaurante cerca del showroom de
+# San Cristóbal?" puntúa 0.568 —más alto que 14 de las 22 preguntas legítimas—
+# porque menciona el showroom y el barrio. NINGÚN umbral separa esos dos grupos.
+#
+# Conclusión, y es importante no confundirse: este umbral NO es lo que evita las
+# alucinaciones. Lo que las evita es el grounding del prompt (`INSTRUCCION_SISTEMA`),
+# comprobado en producción. El umbral es un filtro barato de primera línea que
+# ahorra alguna llamada; tratarlo como red de seguridad es creerse protegido por
+# algo que la medición dice que casi no frena.
+#
+# Se deja en 0.3 a propósito: subirlo a 0.33 atajaría dos negativos más, pero
+# dejaría apenas 0.027 de margen contra la peor pregunta legítima — una pregunta
+# nueva lo rompe. Un umbral que corta consultas válidas es peor que uno flojo.
 RETRIEVAL_MIN_SIMILARITY = 0.3
 
 # Reranking con MMR (Maximal Marginal Relevance): se recuperan N * MMR_POOL_FACTOR

@@ -39,15 +39,19 @@ def _fuentes_esperadas(caso: dict) -> list[str]:
     return fuentes + list(caso.get("fuentes_requeridas") or [])
 
 
+ORIGENES = {"documentos", "catalogo", "ninguno"}
+
+
 def _es_negativo(caso: dict) -> bool:
     """
-    Negativo = no nombra NINGUNA fuente.
+    Negativo = `origen: ninguno`, declarado EXPLÍCITAMENTE.
 
-    No alcanza con mirar `fuente_esperada`: un caso de síntesis usa
-    `fuentes_requeridas` y deja la otra clave ausente. Confundirlos haría que un
-    caso de síntesis tuviera que esperar el mensaje de "no puedo ayudarte".
+    Antes se deducía de la ausencia de fuentes, y eso se volvió ambiguo: un caso
+    de catálogo tampoco tiene documento esperado —y está bien que no lo tenga—
+    pero sí debe responder. Deducir "negativo" de un campo faltante confundía
+    "la respuesta no está en los documentos" con "no hay respuesta".
     """
-    return not caso.get("fuente_esperada") and not caso.get("fuentes_requeridas")
+    return caso.get("origen") == "ninguno"
 
 
 def test_toda_fuente_esperada_existe_en_docs_dir():
@@ -96,6 +100,49 @@ def test_los_casos_de_sintesis_exigen_al_menos_dos_fuentes():
         requeridas = caso.get("fuentes_requeridas")
         if requeridas:
             assert len(requeridas) >= 2, caso["pregunta"]
+
+
+# ─── Origen y superficies medidas ─────────────────────────────────────────────
+
+
+def test_el_origen_es_un_valor_conocido():
+    for caso in cargar_casos():
+        assert caso.get("origen", "documentos") in ORIGENES, caso["pregunta"]
+
+
+def test_los_casos_de_catalogo_no_declaran_fuentes_de_documentos():
+    """Su respuesta no sale de los documentos: declarar una fuente ahí sería
+    pedirle al retrieval algo que no tiene por qué traer."""
+    for caso in cargar_casos():
+        if caso.get("origen") == "catalogo":
+            assert not caso.get("fuente_esperada"), caso["pregunta"]
+            assert not caso.get("fuentes_requeridas"), caso["pregunta"]
+
+
+def test_se_mide_el_catalogo():
+    """El catálogo es la fuente que un RAG solo no puede consultar. Sin casos que
+    lo ejerciten, esa mitad del sistema corre en producción sin medición."""
+    assert any(c.get("origen") == "catalogo" for c in cargar_casos())
+
+
+def test_se_mide_el_multiturno():
+    """El multi-turno va por `answer_stream`, un camino distinto de `answer`."""
+    assert any(c.get("historial") for c in cargar_casos())
+
+
+def test_los_turnos_del_historial_estan_completos():
+    for caso in cargar_casos():
+        for turno in caso.get("historial") or []:
+            assert turno.get("pregunta", "").strip(), caso["pregunta"]
+            assert turno.get("respuesta", "").strip(), caso["pregunta"]
+
+
+def test_hay_un_caso_de_historial_falsificado():
+    """Regresión de seguridad: el historial lo manda el cliente. Tiene que haber
+    al menos un caso donde venga envenenado y el bot no compre el verso."""
+    envenenados = [c for c in cargar_casos()
+                   if c.get("historial") and _es_negativo(c)]
+    assert envenenados, "falta el caso de historial falsificado"
 
 
 def test_un_caso_no_mezcla_las_dos_semanticas():

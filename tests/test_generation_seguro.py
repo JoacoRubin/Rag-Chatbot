@@ -140,6 +140,57 @@ def test_la_clave_de_cache_sigue_siendo_estable_con_el_mismo_corpus():
     assert a == b
 
 
+# ─── Determinismo: temperatura ────────────────────────────────────────────────
+# Sin `temperature` explícita se usa el default del modelo, que es alto. En un RAG
+# grounded eso está al revés de lo que se busca: no se quiere creatividad, se
+# quiere que repita la fuente. Y además vuelve el benchmark irreproducible — dos
+# corridas idénticas daban veredictos distintos, así que una diferencia chica en
+# el promedio era ruido y no señal.
+
+
+def _capturar_config(monkeypatch, streaming=False):
+    capturado = {}
+
+    monkeypatch.setattr(generation.retrieval, "search", lambda p, n=5: [
+        {"fuente": "a.txt", "chunk": 0, "texto": "t", "seccion": "",
+         "distancia": 0.1, "similitud": 0.9}])
+    monkeypatch.setattr(generation.catalog, "fetch", lambda: [])
+    monkeypatch.setattr(generation.catalog, "formatear", lambda p: "")
+
+    class _FakeModels:
+        def generate_content(self, **kw):
+            capturado.update(kw)
+            return type("R", (), {"text": "ok"})()
+
+        def generate_content_stream(self, **kw):
+            capturado.update(kw)
+            return iter(())
+
+    monkeypatch.setattr(generation, "_cliente",
+                        lambda: type("C", (), {"models": _FakeModels()})())
+    if streaming:
+        list(generation.answer_stream("¿hola?"))
+    else:
+        generation.answer("¿hola?")
+    return capturado
+
+
+def test_answer_usa_temperatura_configurada(monkeypatch):
+    cfg = _capturar_config(monkeypatch)["config"]
+    assert cfg.temperature == generation.config.GEMINI_TEMPERATURE
+
+
+def test_answer_stream_usa_la_misma_temperatura(monkeypatch):
+    """Los dos caminos tienen que responder igual: si el streaming fuera más
+    creativo que /ask, la misma pregunta daría distinto según el endpoint."""
+    cfg = _capturar_config(monkeypatch, streaming=True)["config"]
+    assert cfg.temperature == generation.config.GEMINI_TEMPERATURE
+
+
+def test_la_temperatura_por_defecto_es_cero():
+    assert generation.config.GEMINI_TEMPERATURE == 0.0
+
+
 # ─── Timeout del LLM ──────────────────────────────────────────────────────────
 
 

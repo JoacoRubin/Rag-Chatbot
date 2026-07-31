@@ -78,6 +78,49 @@ def test_reconoce_las_fallas_transitorias_por_texto():
     assert run_eval._es_transitorio(ValueError("API key inválida")) is False
 
 
+class CuotaDiaria(Exception):
+    """El 429 del tope DIARIO. Se distingue por el quotaId, no por el código."""
+
+    def __str__(self):
+        return ("429 RESOURCE_EXHAUSTED. {'quotaId': "
+                "'GenerateRequestsPerDayPerProjectPerModel-FreeTier', "
+                "'quotaValue': '500'}")
+
+
+def test_la_cuota_diaria_no_se_reintenta():
+    """Esperar no la arregla: no se recupera hasta el día siguiente. Reintentar
+    con backoff quema 75 segundos para terminar fallando igual, y encima tapa el
+    motivo real detrás de un error genérico."""
+    llamadas = {"n": 0}
+
+    def sin_cuota():
+        llamadas["n"] += 1
+        raise CuotaDiaria()
+
+    try:
+        run_eval._reintentar(sin_cuota, dormir=lambda s: None)
+    except CuotaDiaria:
+        pass
+    assert llamadas["n"] == 1, "el tope diario tiene que fallar rápido"
+
+
+def test_distingue_el_tope_diario_del_de_por_minuto():
+    assert run_eval._es_cuota_diaria(CuotaDiaria()) is True
+    assert run_eval._es_cuota_diaria(CuotaAgotada()) is False
+    assert run_eval._es_transitorio(CuotaDiaria()) is False
+    assert run_eval._es_transitorio(CuotaAgotada()) is True
+
+
+def test_reconoce_el_modelo_saturado():
+    """503 UNAVAILABLE: 'This model is currently experiencing high demand'. Es
+    contrapresión del proveedor, igual que el 429 — apareció en una corrida real
+    y tumbó el eval en el primer caso."""
+    saturado = RuntimeError(
+        "503 UNAVAILABLE. {'error': {'code': 503, 'message': 'This model is "
+        "currently experiencing high demand.', 'status': 'UNAVAILABLE'}}")
+    assert run_eval._es_transitorio(saturado) is True
+
+
 def test_el_timeout_tambien_se_reintenta():
     """Un timeout es la otra forma en que el tier gratis dice 'ahora no'."""
     intentos = {"n": 0}

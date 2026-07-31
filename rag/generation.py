@@ -189,6 +189,35 @@ def _neutralizar(texto: str) -> str:
     return limpio.strip()
 
 
+def _query_para_retrieval(pregunta: str, historial: list[dict] | None) -> str:
+    """
+    Consulta de BÚSQUEDA para una pregunta de seguimiento.
+
+    El bug que arregla lo encontró el eval multi-turno: el historial se le pasaba
+    al LLM, pero a Chroma se le consultaba con la pregunta CRUDA. Y una pregunta
+    de seguimiento no tiene tema propio: "¿Y para la tapicería?" sin la palabra
+    "garantía" recupera la sección de CUIDADO de la tapicería, y el chunk con la
+    respuesta correcta nunca llega al prompt. Lo traicionero es que el modelo NO
+    alucina — contesta bien con el contexto equivocado, así que el fallo de
+    retrieval se disfraza de fallo de generación.
+
+    Se antepone la pregunta previa (no la respuesta) por dos razones: las
+    respuestas son largas y dominarían el embedding, y además las escribe el
+    cliente, así que servirían para dirigir el retrieval a voluntad.
+
+    Es la solución BARATA: cero llamadas extra al LLM. La cara —pedirle al modelo
+    que reescriba la pregunta como consulta autónoma— da mejor calidad pero
+    duplica la cuota en cada turno. Esta alcanza, y está medida en el golden set.
+    """
+    previas = [str(t.get("pregunta", "")).strip()
+               for t in (historial or [])[-config.CONTEXTO_QUERY_TURNOS:]]
+    contexto = " ".join(p for p in previas if p)[:config.MAX_QUERY_CONTEXTO_CHARS]
+    # La pregunta actual va SIEMPRE entera: se complementa la consulta, no se
+    # reemplaza. Si se perdiera, un seguimiento autónomo empeoraría en vez de
+    # mejorar.
+    return f"{contexto} {pregunta}".strip() if contexto else pregunta
+
+
 def _render_historial(historial: list[dict] | None) -> str:
     """
     Renderiza los turnos previos como una TRANSCRIPCIÓN de texto plano.
@@ -293,7 +322,10 @@ def answer(pregunta: str, n_resultados: int = config.RETRIEVAL_N_RESULTS) -> dic
     respuesta = _cliente().models.generate_content(
         model=config.GEMINI_MODEL,
         contents=_armar_prompt(pregunta, chunks, catalogo_txt),
-        config=types.GenerateContentConfig(system_instruction=INSTRUCCION_SISTEMA),
+        config=types.GenerateContentConfig(
+            system_instruction=INSTRUCCION_SISTEMA,
+            temperature=config.GEMINI_TEMPERATURE,
+        ),
     )
 
     texto, sugerencias = _separar_sugerencias(respuesta.text or "")
@@ -321,7 +353,9 @@ def answer_stream(pregunta: str, historial: list[dict] | None = None,
 
     productos = catalog.fetch()
     catalogo_txt = catalog.formatear(productos)
-    chunks = retrieval.search(pregunta, n_resultados)
+    # La BÚSQUEDA se hace con la consulta contextualizada; el prompt sigue
+    # llevando la pregunta tal cual la escribió el usuario.
+    chunks = retrieval.search(_query_para_retrieval(pregunta, historial), n_resultados)
 
     # Mismo corte por relevancia que answer(), pero emitido como eventos SSE.
     if not _hay_contexto_relevante(chunks) and not catalogo_txt:
@@ -339,7 +373,10 @@ def answer_stream(pregunta: str, historial: list[dict] | None = None,
     stream = _cliente().models.generate_content_stream(
         model=config.GEMINI_MODEL,
         contents=contents,
-        config=types.GenerateContentConfig(system_instruction=INSTRUCCION_SISTEMA),
+        config=types.GenerateContentConfig(
+            system_instruction=INSTRUCCION_SISTEMA,
+            temperature=config.GEMINI_TEMPERATURE,
+        ),
     )
 
     # Emitimos token a token PERO reteniendo lo que podría ser el delimitador a

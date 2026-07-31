@@ -5,7 +5,53 @@ Solo la parte PURA: el parseo del veredicto. La llamada a Gemini no se testea ac
 (gastaría cuota); lo que sí se blinda es que ninguna salida rara del juez rompa
 la corrida del eval a mitad de camino.
 """
+from eval import judge
 from eval.judge import PUNTAJES, _parsear_veredicto
+
+
+# ─── Determinismo del juez ────────────────────────────────────────────────────
+# El juez es OTRO LLM, con su propio ruido, apilado encima del ruido del sistema
+# que mide. Sin temperatura fija, dos corridas del mismo golden set dan veredictos
+# distintos y no se puede saber si un cambio en el promedio es una mejora o el
+# instrumento temblando.
+#
+# Su temperatura es una decisión de MEDICIÓN, no de producto: aunque el RAG suba
+# la suya (`config.GEMINI_TEMPERATURE`), el juez tiene que seguir en cero. Por eso
+# vive acá y no se lee de la config del RAG.
+
+
+def test_el_juez_mide_con_temperatura_cero(monkeypatch):
+    capturado = {}
+
+    class _FakeModels:
+        def generate_content(self, **kw):
+            capturado.update(kw)
+            return type("R", (), {"text": '{"veredicto":"CORRECTA","motivo":"x"}'})()
+
+    monkeypatch.setattr(judge, "_cliente",
+                        lambda: type("C", (), {"models": _FakeModels()})())
+    judge.evaluar("¿pregunta?", "esperada", "obtenida")
+
+    assert capturado["config"].temperature == 0.0
+    assert judge.JUEZ_TEMPERATURE == 0.0
+
+
+def test_el_juez_no_hereda_la_temperatura_del_producto(monkeypatch):
+    """Si el RAG sube su temperatura, la medición no puede volverse más ruidosa."""
+    monkeypatch.setattr(judge.config, "GEMINI_TEMPERATURE", 1.5)
+    assert judge.JUEZ_TEMPERATURE == 0.0
+
+
+def test_el_cliente_del_juez_se_crea_una_sola_vez(monkeypatch):
+    """Antes se instanciaba un cliente HTTP nuevo por CASO evaluado."""
+    creados = []
+    monkeypatch.setattr(judge.genai, "Client", lambda **kw: creados.append(kw) or object())
+    monkeypatch.setattr(judge.config, "GEMINI_API_KEY", "k")
+    judge._cliente.cache_clear()
+    judge._cliente()
+    judge._cliente()
+    judge._cliente.cache_clear()
+    assert len(creados) == 1
 
 
 def test_parsea_json_limpio():

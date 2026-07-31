@@ -43,6 +43,25 @@ def retrieval_hit(fuentes_recuperadas: list[str],
     return any(f in fuentes_recuperadas for f in aceptables)
 
 
+def seccion_hit(secciones_recuperadas: list[str],
+                seccion_esperada: str | None) -> bool | None:
+    """
+    ¿El retrieval trajo la SECCIÓN correcta? Señal más fina que la del archivo.
+
+    Existe por un caso concreto: una pregunta de seguimiento recuperó el archivo
+    correcto —así que `retrieval_hit` marcó HIT— pero la sección equivocada, y la
+    respuesta salió mal igual. El hit rate a nivel archivo esconde ese fracaso:
+    en un documento con secciones bien distintas, acertar el archivo puede no
+    querer decir nada.
+
+    Devuelve None si el caso no declara sección esperada (no aplica), para que
+    esta métrica se pueda adoptar de a poco sin ensuciar el promedio.
+    """
+    if not seccion_esperada:
+        return None
+    return any(seccion_esperada in (s or "") for s in secciones_recuperadas)
+
+
 def hit_rate(hits: list[bool | None]) -> float:
     """Fracción de aciertos sobre los casos APLICABLES (los `None` se ignoran)."""
     aplicables = [h for h in hits if h is not None]

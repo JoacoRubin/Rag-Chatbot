@@ -8,7 +8,7 @@ golden set contra el RAG vive en eval/run_eval.py (esa sí consume cuota).
 TDD: se escriben ANTES de eval/metrics.py (arrancan en rojo).
 """
 from eval.metrics import (cosine_similarity, desglose, hit_rate, resumen,
-                          retrieval_hit)
+                          retrieval_hit, seccion_hit)
 
 
 def test_retrieval_hit_true_cuando_la_fuente_esperada_esta():
@@ -97,6 +97,30 @@ def test_resumen_agrega_hits_y_similitudes():
     assert r["n"] == 2
     assert r["retrieval_hit_rate"] == 0.5
     assert r["answer_similarity_promedio"] == 0.7
+
+
+# ─── Sección: la señal fina que el hit de archivo esconde ─────────────────────
+
+
+def test_seccion_hit_encuentra_la_seccion():
+    assert seccion_hit(["1. COBERTURA DE LA GARANTÍA", "4. TAPICERÍA"],
+                       "COBERTURA DE LA GARANTÍA") is True
+
+
+def test_seccion_hit_falla_si_trajo_otra_seccion_del_mismo_archivo():
+    """El caso real que lo motivó: archivo correcto, sección equivocada,
+    respuesta mal. `retrieval_hit` daba HIT y tapaba el problema."""
+    assert seccion_hit(["4. TAPICERÍA", "2. QUÉ NO CUBRE LA GARANTÍA"],
+                       "COBERTURA DE LA GARANTÍA") is False
+
+
+def test_seccion_hit_no_aplica_sin_seccion_esperada():
+    assert seccion_hit(["lo que sea"], None) is None
+    assert seccion_hit(["lo que sea"], "") is None
+
+
+def test_seccion_hit_tolera_secciones_vacias():
+    assert seccion_hit(["", None, "1. COBERTURA"], "COBERTURA") is True
 
 
 # ─── Desglose por dificultad ──────────────────────────────────────────────────

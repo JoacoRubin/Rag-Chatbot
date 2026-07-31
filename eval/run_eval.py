@@ -14,6 +14,7 @@ cuota gratis. Con --judge son DOS por pregunta (la del RAG + la del juez). Iter�
 el golden set en local; corré esto solo cuando quieras medir.
 """
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -23,8 +24,55 @@ import yaml
 # Raíz del proyecto en el path para importar `eval` como paquete al correr suelto.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from eval import metrics          # noqa: E402
-from rag import generation, retrieval  # noqa: E402
+from eval import metrics                            # noqa: E402
+from rag import catalog, config, generation, retrieval  # noqa: E402
+
+FIXTURE_CATALOGO = Path(__file__).parent / "catalogo_fixture.json"
+
+
+def cargar_catalogo_fixture() -> list[dict]:
+    """
+    Catálogo CONGELADO para la evaluación.
+
+    El catálogo real es estado vivo: los precios cambian y el backend gratuito se
+    duerme. Un benchmark atado a eso no mide el RAG, mide si Render está despierto
+    hoy — y una respuesta esperada con un precio adentro se rompería sola al
+    primer cambio de lista.
+
+    El fixture está deliberadamente RETOCADO respecto del snapshot real: se marcó
+    un producto SIN STOCK para poder medir la regla de negocio "nunca ofrezcas
+    como disponible algo agotado", que con el catálogo real (todo disponible) no
+    se puede ejercitar.
+    """
+    return json.loads(FIXTURE_CATALOGO.read_text(encoding="utf-8"))
+
+
+# ─── Rearmado de la respuesta multi-turno ─────────────────────────────────────
+# El multi-turno vive en `answer_stream`, que emite eventos SSE en vez de
+# devolver un dict. Se rearma acá, en el eval: el código de producción no se
+# retuerce para acomodarse a la herramienta que lo mide.
+
+
+def _texto_de_stream(eventos) -> tuple[str, list[dict]]:
+    """Junta los tokens de un stream SSE y devuelve (texto, fuentes)."""
+    texto, fuentes = "", []
+    for linea in eventos:
+        if not linea.startswith("data: "):
+            continue
+        ev = json.loads(linea[6:])
+        if ev.get("type") == "token":
+            texto += ev.get("text", "")
+        elif ev.get("type") == "sources":
+            fuentes = ev.get("sources", [])
+    return texto, fuentes
+
+
+def _responder(pregunta: str, historial: list[dict] | None) -> dict:
+    """Una pregunta suelta va por `answer()`; una con historial, por el stream."""
+    if historial:
+        texto, fuentes = _texto_de_stream(generation.answer_stream(pregunta, historial))
+        return {"answer": texto, "sources": fuentes}
+    return generation.answer(pregunta)
 
 
 def cargar_golden(path: Path) -> list[dict]:
@@ -39,17 +87,34 @@ def cargar_golden(path: Path) -> list[dict]:
 # respuesta correcta es esperar, no abortar.
 
 
+def _es_cuota_diaria(e: Exception) -> bool:
+    """
+    True si es el tope DIARIO (500 peticiones), no el de por minuto.
+
+    Los dos llegan como 429 y solo se distinguen por el `quotaId`. La diferencia
+    es total: el de por minuto se pasa esperando unos segundos; el diario no se
+    recupera hasta el día siguiente. Reintentarlo con backoff quema más de un
+    minuto para fallar igual, y deja el motivo real enterrado bajo un error
+    genérico justo cuando hace falta saber por qué se cortó la corrida.
+    """
+    return "perday" in str(e).lower().replace(" ", "")
+
+
 def _es_transitorio(e: Exception) -> bool:
     """
-    True si vale la pena reintentar: cuota agotada o corte de red.
+    True si vale la pena reintentar: el proveedor dijo "ahora no".
 
-    Son las dos formas en que el tier gratis dice "ahora no": un 429 explícito, o
-    una conexión que se queda esperando y vence el timeout. Ninguna de las dos es
-    un defecto del RAG, y las dos se arreglan volviendo a intentar.
+    Son las tres formas en que lo dice: un 429 de cuota agotada, un 503 porque el
+    modelo está saturado, o una conexión que vence el timeout. Ninguna es un
+    defecto del RAG —no miden lo que el benchmark quiere medir— y las tres se
+    arreglan volviendo a intentar.
     """
+    if _es_cuota_diaria(e):
+        return False
     texto = str(e).lower()
     return any(s in texto for s in
-               ("429", "resource_exhausted", "timed out", "timeout", "connection"))
+               ("429", "resource_exhausted", "503", "unavailable", "overloaded",
+                "timed out", "timeout", "connection"))
 
 
 def _reintentar(fn, intentos: int = 6, dormir=time.sleep):
@@ -88,7 +153,19 @@ def main() -> None:
     casos = cargar_golden(Path(__file__).parent / "golden_set.yaml")
     modelo = retrieval._modelo()   # el MISMO modelo de embeddings del pipeline
 
+    # Catálogo congelado para TODA la corrida. Dos motivos: (1) reproducibilidad
+    # —una respuesta esperada con un precio adentro no puede depender de la lista
+    # de precios de hoy—, y (2) fidelidad con producción, donde el catálogo SÍ
+    # está configurado: sin él, las preguntas fuera de alcance cortan por umbral
+    # antes de llegar al LLM y se estaría midiendo un camino que en prod no ocurre.
+    productos = cargar_catalogo_fixture()
+    catalog.fetch = lambda *a, **kw: productos
+    generation._cache_respuestas.clear()
+    print(f"Catálogo congelado: {len(productos)} productos "
+          f"({sum(1 for p in productos if p.get('disponible') is False)} sin stock).")
+
     hits: list[bool | None] = []
+    hits_seccion: list[bool | None] = []
     sims: list[float] = []
     puntajes: list[float] = []
     etiquetas: list[str] = []
@@ -98,25 +175,41 @@ def main() -> None:
     try:
         for caso in casos:
             pregunta = caso["pregunta"]
-            fuente_esperada = caso.get("fuente_esperada")
-            requeridas = caso.get("fuentes_requeridas")
+            # `origen` dice de dónde tiene que salir la respuesta. Sin este campo
+            # no se puede distinguir un caso de CATÁLOGO (que no tiene documento
+            # esperado, y está bien que no lo tenga) de un caso NEGATIVO (que
+            # tampoco lo tiene, pero además debe negarse a responder).
+            origen = caso.get("origen", "documentos")
+            de_documentos = origen == "documentos"
+            fuente_esperada = caso.get("fuente_esperada") if de_documentos else None
+            requeridas = caso.get("fuentes_requeridas") if de_documentos else None
+            historial = caso.get("historial")
             dificultad = caso.get("dificultad", "facil")
             esperada = caso["respuesta_esperada"]
 
-            r = _reintentar(lambda: generation.answer(pregunta))
+            r = _reintentar(lambda: _responder(pregunta, historial))
             fuentes = [s["fuente"] for s in r["sources"]]
+            secciones = [s.get("seccion", "") for s in r["sources"]]
 
             hit = metrics.retrieval_hit(fuentes, fuente_esperada, requeridas)
+            hit_sec = metrics.seccion_hit(secciones, caso.get("seccion_esperada"))
             sim = metrics.cosine_similarity(modelo.encode(r["answer"]), modelo.encode(esperada))
             hits.append(hit)
+            hits_seccion.append(hit_sec)
             sims.append(sim)
             etiquetas.append(dificultad)
 
             marca = "n/a " if hit is None else ("HIT " if hit else "MISS")
-            if requeridas:
-                tipo = "[sin]"                       # síntesis: exige TODAS
-            elif fuente_esperada is None:
+            if hit_sec is False:
+                marca = "SEC!"        # archivo bien, sección mal: el fallo que se esconde
+            if historial:
+                tipo = "[mt] "                       # multi-turno
+            elif origen == "catalogo":
+                tipo = "[cat]"
+            elif origen == "ninguno":
                 tipo = "[neg]"
+            elif requeridas:
+                tipo = "[sin]"                       # síntesis: exige TODAS
             else:
                 tipo = "[dif]" if dificultad == "dificil" else "     "
             linea = f"[{marca}]{tipo} sim={sim:.2f}"
@@ -139,7 +232,14 @@ def main() -> None:
     except Exception as e:
         # Se reporta lo medido hasta acá en vez de perderlo. Una corrida parcial
         # con 8 casos dice mucho más que un stacktrace con cero.
-        print(f"\n[ERROR] La corrida se cortó en el caso {evaluados + 1}: {e}")
+        if _es_cuota_diaria(e):
+            print(f"\n[CUOTA DIARIA AGOTADA] Se cortó en el caso {evaluados + 1}. "
+                  f"El tier gratis permite 500 peticiones por día y con --judge "
+                  f"cada caso gasta 2, o sea ~{len(casos) * 2} por corrida "
+                  f"(~{500 // max(len(casos) * 2, 1)} corridas diarias). "
+                  f"Se repone mañana; hasta entonces, correr sin --judge.")
+        else:
+            print(f"\n[ERROR] La corrida se cortó en el caso {evaluados + 1}: {e}")
 
     if not sims:
         sys.exit("No se evaluó ningún caso; no hay nada que resumir.")
@@ -151,6 +251,14 @@ def main() -> None:
         reporte["juez_correctas"] = f"{puntajes.count(1.0)}/{len(puntajes)}"
     for clave, valor in reporte.items():
         print(f"  {clave}: {valor}")
+
+    # Señal fina, opt-in: solo los casos que declaran `seccion_esperada`. Mide lo
+    # que el hit de archivo esconde — traer el documento correcto y la sección
+    # equivocada da HIT y responde mal igual.
+    con_seccion = [h for h in hits_seccion if h is not None]
+    if con_seccion:
+        print(f"  seccion_hit_rate: {round(metrics.hit_rate(hits_seccion), 3)} "
+              f"(sobre {len(con_seccion)} casos que la declaran)")
 
     # Desglose por dificultad: los fáciles son test de REGRESIÓN (si bajan, algo
     # se rompió); los difíciles son la BRÚJULA (ahí está lo que falta mejorar).
@@ -169,9 +277,10 @@ def main() -> None:
     # el retrieval siempre devuelve K chunks (el umbral se aplica después, en la
     # generación), así que un negativo no puede acertarlo nunca. Lo que se mira
     # en esos casos es el juez o el coseno.
-    if any(c.get("fuente_esperada") is None for c in casos):
-        print("\n  nota: los casos [neg] salen n/a en retrieval y no entran al hit rate;")
-        print("        ahí lo que vale es la respuesta (juez/sim).")
+    print("\n  marcas: [cat] catálogo · [mt] multi-turno · [sin] síntesis (exige todas"
+          " las fuentes)\n          [dif] difícil · [neg] fuera de alcance")
+    print("  los casos [neg] y [cat] salen n/a en retrieval y no entran al hit rate:")
+    print("  su respuesta no sale de los documentos. Ahí vale el juez, no la recuperación.")
 
 
 if __name__ == "__main__":

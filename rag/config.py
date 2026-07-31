@@ -148,6 +148,17 @@ MAX_QUESTION_CHARS = int(os.getenv("MAX_QUESTION_CHARS", "2000"))
 MAX_HISTORIAL_TURNOS = int(os.getenv("MAX_HISTORIAL_TURNOS", "8"))
 MAX_TURNO_CHARS = int(os.getenv("MAX_TURNO_CHARS", "2000"))
 
+# ─── Contextualización de la consulta (multi-turno) ───────────────────────────
+# Cuántas preguntas previas se anteponen a la CONSULTA DE BÚSQUEDA (no al prompt)
+# para que una pregunta de seguimiento tenga tema. "¿Y para la tapicería?" sin la
+# palabra "garantía" recupera la sección equivocada; con la pregunta anterior
+# adelante, no. Es 1 por default: más turnos diluyen el embedding.
+CONTEXTO_QUERY_TURNOS = int(os.getenv("CONTEXTO_QUERY_TURNOS", "1"))
+
+# Tope del contexto que se antepone. Una consulta enorme deja de parecerse a
+# nada: el embedding promedia tanto que pierde el tema.
+MAX_QUERY_CONTEXTO_CHARS = int(os.getenv("MAX_QUERY_CONTEXTO_CHARS", "200"))
+
 # Tope por campo del catálogo. Es la única fuente del prompt que NO controlamos
 # (viene de una API externa): si ese backend se compromete, su texto entra crudo.
 CATALOG_MAX_CAMPO_CHARS = int(os.getenv("CATALOG_MAX_CAMPO_CHARS", "600"))
@@ -165,6 +176,15 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 # esto, una llamada colgada retiene el worker hasta el tope de Cloud Run (300s):
 # un worker tomado es un usuario menos atendido.
 GEMINI_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "60000"))
+
+# Temperatura del modelo. En 0 por dos motivos que van juntos:
+#   1. Producción: un RAG grounded no quiere creatividad, quiere que repita la
+#      fuente. La variación libre es exactamente por donde se cuela una invención.
+#   2. Medición: sin temperatura explícita se usa el default del modelo (alto), y
+#      dos corridas idénticas del golden set daban veredictos distintos. Con ese
+#      ruido, una diferencia chica en el promedio no significa nada — se detectó
+#      al arreglar un bug real y ver que el número agregado no se movía.
+GEMINI_TEMPERATURE = float(os.getenv("GEMINI_TEMPERATURE", "0"))
 # Alias '-latest': apunta siempre al flash-lite actual, así no se jubila de golpe
 # como los modelos de versión fija (ver bitácora, Sprint 3).
 GEMINI_MODEL = "gemini-flash-lite-latest"

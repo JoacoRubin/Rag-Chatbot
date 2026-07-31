@@ -75,6 +75,22 @@ def _responder(pregunta: str, historial: list[dict] | None) -> dict:
     return generation.answer(pregunta)
 
 
+def _recuperar(pregunta: str, historial: list[dict] | None) -> dict:
+    """
+    Solo el retrieval, sin LLM. CERO cuota.
+
+    Esto merece una nota, porque cambia cómo se puede trabajar: los embeddings
+    corren locales y Chroma también, así que la mitad del sistema —la mitad donde
+    vive la mayor parte de los problemas de un RAG— se puede evaluar gratis y sin
+    límite diario. Solo la generación le pega a la API.
+
+    Usa la MISMA consulta contextualizada que `answer_stream`, o mediría un camino
+    distinto del que corre en producción.
+    """
+    chunks = retrieval.search(generation._query_para_retrieval(pregunta, historial))
+    return {"answer": "", "sources": chunks}
+
+
 def cargar_golden(path: Path) -> list[dict]:
     with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f)["casos"]
@@ -159,7 +175,16 @@ def main() -> None:
              "el rango no se sabe qué diferencia es mejora y cuál es ruido. "
              "OJO: multiplica la cuota, y el tier gratis son 500 peticiones/día.",
     )
+    parser.add_argument(
+        "--solo-retrieval", action="store_true", dest="solo_retrieval",
+        help="Evalúa SOLO la recuperación, sin llamar al LLM. CERO cuota y "
+             "segundos en vez de minutos: los embeddings y Chroma corren locales. "
+             "Sirve para iterar chunking, umbral, MMR o el hybrid todas las veces "
+             "que haga falta, incluso con la cuota diaria agotada.",
+    )
     args = parser.parse_args()
+    if args.solo_retrieval and args.judge:
+        parser.error("--solo-retrieval no genera respuestas: no hay nada que juzgar.")
 
     casos = cargar_golden(Path(__file__).parent / "golden_set.yaml")
     modelo = retrieval._modelo()   # el MISMO modelo de embeddings del pipeline
@@ -213,13 +238,18 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
             dificultad = caso.get("dificultad", "facil")
             esperada = caso["respuesta_esperada"]
 
-            r = _reintentar(lambda: _responder(pregunta, historial))
+            if args.solo_retrieval:
+                r = _recuperar(pregunta, historial)
+            else:
+                r = _reintentar(lambda: _responder(pregunta, historial))
             fuentes = [s["fuente"] for s in r["sources"]]
             secciones = [s.get("seccion", "") for s in r["sources"]]
 
             hit = metrics.retrieval_hit(fuentes, fuente_esperada, requeridas)
             hit_sec = metrics.seccion_hit(secciones, caso.get("seccion_esperada"))
-            sim = metrics.cosine_similarity(modelo.encode(r["answer"]), modelo.encode(esperada))
+            # Sin generación no hay respuesta que comparar: la similitud no aplica.
+            sim = 0.0 if args.solo_retrieval else metrics.cosine_similarity(
+                modelo.encode(r["answer"]), modelo.encode(esperada))
             hits.append(hit)
             hits_seccion.append(hit_sec)
             sims.append(sim)
@@ -238,20 +268,25 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
                 tipo = "[sin]"                       # síntesis: exige TODAS
             else:
                 tipo = "[dif]" if dificultad == "dificil" else "     "
-            linea = f"[{marca}]{tipo} sim={sim:.2f}"
+            linea = f"[{marca}]{tipo}" + ("" if args.solo_retrieval else f" sim={sim:.2f}")
+            if args.solo_retrieval:
+                # Con qué secciones se quedó: es lo que se está evaluando.
+                vistas = [s for s in dict.fromkeys(secciones) if s]
+                linea += "  " + (" | ".join(vistas[:3]) if vistas else "(sin sección)")
 
-            if args.judge:
+            if args.judge and not args.solo_retrieval:
                 from eval import judge          # import perezoso: solo si se pide
                 v = _reintentar(lambda: judge.evaluar(pregunta, esperada, r["answer"]))
                 puntajes.append(v["puntaje"])
                 linea += f"  juez={v['veredicto']:<11}"
 
             print(f"{linea}  {pregunta}", flush=True)
-            if args.judge and v["veredicto"] != "CORRECTA":
+            if args.judge and not args.solo_retrieval and v["veredicto"] != "CORRECTA":
                 print(f"           ↳ {v['motivo']}", flush=True)
 
             evaluados += 1
-            if args.pausa and evaluados < len(casos):
+            # Sin llamadas a la API no hay rate limit que respetar: no se espera.
+            if args.pausa and not args.solo_retrieval and evaluados < len(casos):
                 time.sleep(args.pausa)
     except KeyboardInterrupt:
         print("\n[interrumpido]")

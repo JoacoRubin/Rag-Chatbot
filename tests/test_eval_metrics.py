@@ -119,6 +119,13 @@ def test_seccion_hit_no_aplica_sin_seccion_esperada():
     assert seccion_hit(["lo que sea"], "") is None
 
 
+def test_seccion_hit_acepta_una_lista():
+    """El FAQ resume las políticas: la respuesta vive en la sección de la
+    política Y en la del FAQ. Cualquiera de las dos es un acierto."""
+    assert seccion_hit(["ENVÍOS"], ["2. COSTOS DE ENVÍO", "ENVÍOS"]) is True
+    assert seccion_hit(["2. CAMBIOS"], ["2. COSTOS DE ENVÍO", "ENVÍOS"]) is False
+
+
 def test_seccion_hit_tolera_secciones_vacias():
     assert seccion_hit(["", None, "1. COBERTURA"], "COBERTURA") is True
 

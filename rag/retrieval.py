@@ -138,8 +138,12 @@ def search(pregunta: str, n_resultados: int = config.RETRIEVAL_N_RESULTS) -> lis
     candidatos = sorted(fusion, key=lambda i: fusion[i], reverse=True)[:n_pool]
 
     # MMR sobre los candidatos para penalizar redundancia (diversidad de temas).
+    # La relevancia que usa MMR es la FUSIONADA, no el coseno: si no, todo el
+    # trabajo del hybrid se pierde en el último paso y BM25 queda de adorno.
     embs_cand = [corpus["embs"][i] for i in candidatos]
-    elegidos = [candidatos[j] for j in _mmr(q_emb, embs_cand, n_resultados, config.MMR_LAMBDA)]
+    relevancia = _normalizar([fusion[i] for i in candidatos])
+    elegidos = [candidatos[j] for j in
+                _mmr(q_emb, embs_cand, n_resultados, config.MMR_LAMBDA, relevancia)]
 
     return [
         {
@@ -159,12 +163,38 @@ def _cos(a, b) -> float:
     return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-10))
 
 
-def _mmr(query_emb, doc_embs: list, n: int, lambda_: float) -> list[int]:
+def _normalizar(valores: list[float]) -> list[float]:
+    """
+    Lleva una lista a [0, 1] por min-max.
+
+    Hace falta para que MMR pueda mezclar dos magnitudes incompatibles: los
+    scores de RRF son diminutos (1/(60+rango) ≈ 0.016) y la redundancia es un
+    coseno que llega a 1. Sin normalizar, el término de diversidad aplasta al de
+    relevancia y `lambda_` deja de significar lo que dice significar.
+    """
+    if not valores:
+        return []
+    lo, hi = min(valores), max(valores)
+    if hi - lo < 1e-12:
+        return [1.0] * len(valores)
+    return [(v - lo) / (hi - lo) for v in valores]
+
+
+def _mmr(query_emb, doc_embs: list, n: int, lambda_: float,
+         relevancia: list[float] | None = None) -> list[int]:
     """
     Maximal Marginal Relevance: elige `n` índices balanceando relevancia a la
     query (peso `lambda_`) contra la redundancia respecto de lo ya elegido.
+
+    `relevancia` es el score FUSIONADO del hybrid (RRF), ya normalizado. Si no se
+    pasa, se cae al coseno — y ahí está el bug que esto arregla: `search()`
+    calculaba la fusión para armar el pool y después la tiraba, porque MMR
+    reordenaba por coseno crudo. La señal léxica de BM25 no llegaba a la
+    selección final: solo decidía quién entraba al pool, o sea casi nada con un
+    corpus chico. Medido: un chunk 1º en BM25 y 1º en RRF quedaba afuera de los
+    resultados — justamente el caso que justifica tener hybrid search.
     """
-    sim_q = [_cos(query_emb, d) for d in doc_embs]
+    sim_q = relevancia if relevancia is not None else [_cos(query_emb, d) for d in doc_embs]
     elegidos: list[int] = []
     restantes = list(range(len(doc_embs)))
 

@@ -33,6 +33,7 @@ casos:
   # ── La empresa, showroom, fabricación a medida ──────────────────────────────
   - pregunta: "¿Dónde queda el showroom y en qué horarios atienden?"
     fuente_esperada: ["01-sobre-hermanos-jota.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["2. SHOWROOM Y HORARIOS", "PRODUCTOS Y FABRICACIÓN"]
     respuesta_esperada: >-
       En Av. San Juan 2847, barrio de San Cristóbal, CABA. Atiende de lunes a
       viernes de 9:00 a 18:00 y sábados de 10:00 a 13:00. Domingos y feriados
@@ -40,18 +41,21 @@ casos:
 
   - pregunta: "¿Qué seña piden para empezar a fabricar un mueble a medida?"
     fuente_esperada: ["01-sobre-hermanos-jota.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["3. FABRICACIÓN A MEDIDA", "PRODUCTOS Y FABRICACIÓN"]
     respuesta_esperada: >-
       Una seña del 50% para iniciar la producción.
 
   # ── Envíos y entregas ───────────────────────────────────────────────────────
   - pregunta: "¿Cuánto cuesta el envío a GBA?"
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["2. COSTOS DE ENVÍO", "ENVÍOS"]
     respuesta_esperada: >-
       GBA tiene un costo fijo de $12.000, sin importar el monto de la compra.
 
   # Este vive SOLO en el documento de envíos: el FAQ no lo cubre.
   - pregunta: "¿Qué hago si el mueble me llega dañado por el transporte?"
     fuente_esperada: "02-envios-y-entregas.txt"
+    seccion_esperada: ["4. RECEPCIÓN DEL PEDIDO"]
     respuesta_esperada: >-
       Revisalo delante del transportista y, si notás un daño, dejalo asentado en
       el remito y avisanos dentro de las 48 horas con fotos. Gestionamos el
@@ -59,6 +63,7 @@ casos:
 
   - pregunta: "¿El mueble llega armado?"
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["3. ARMADO E INSTALACIÓN", "ENVÍOS"]
     respuesta_esperada: >-
       En CABA y GBA la entrega incluye el armado sin costo adicional. Al interior
       los muebles viajan desarmados o semi-armados, con instrucciones y la
@@ -68,30 +73,35 @@ casos:
   # Las exclusiones de la garantía viven SOLO en el documento de garantía.
   - pregunta: "¿La garantía cubre el daño por dejar el mueble al sol?"
     fuente_esperada: "03-garantia-y-cuidado.txt"
+    seccion_esperada: ["2. QUÉ NO CUBRE LA GARANTÍA"]
     respuesta_esperada: >-
       No. La garantía no cubre la exposición prolongada al sol directo, la humedad
       extrema ni las fuentes de calor, que pueden decolorar o deformar la madera.
 
   - pregunta: "¿Cada cuánto hay que pasarle cera o aceite a la madera?"
     fuente_esperada: ["03-garantia-y-cuidado.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["3. CUIDADO DE LA MADERA", "GARANTÍA Y CUIDADO"]
     respuesta_esperada: >-
       Una o dos veces al año, para nutrir la terminación.
 
   # ── Pagos, cambios y devoluciones ───────────────────────────────────────────
   - pregunta: "¿Hay descuento si pago por transferencia bancaria?"
     fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["1. MEDIOS DE PAGO", "PAGOS, CAMBIOS Y DEVOLUCIONES"]
     respuesta_esperada: >-
       Sí, 10% de descuento sobre el precio de lista pagando por transferencia
       bancaria.
 
   - pregunta: "¿Cuántos días tengo para arrepentirme de una compra hecha por la web?"
     fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["3. DEVOLUCIONES Y BOTÓN DE ARREPENTIMIENTO", "PAGOS, CAMBIOS Y DEVOLUCIONES"]
     respuesta_esperada: >-
       10 días corridos desde la entrega, sin necesidad de justificar el motivo,
       por la Ley de Defensa del Consumidor.
 
   - pregunta: "¿Puedo devolver un mueble hecho a medida?"
     fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["2. CAMBIOS", "3. DEVOLUCIONES Y BOTÓN DE ARREPENTIMIENTO", "PAGOS, CAMBIOS Y DEVOLUCIONES"]
     respuesta_esperada: >-
       No. Los muebles a medida, por ser productos personalizados, no admiten
       cambio ni devolución una vez iniciada la producción.
@@ -99,6 +109,7 @@ casos:
   # ── Materiales ──────────────────────────────────────────────────────────────
   - pregunta: "¿Los muebles son de madera maciza de verdad?"
     fuente_esperada: ["05-preguntas-frecuentes.txt", "01-sobre-hermanos-jota.txt"]
+    seccion_esperada: ["1. QUIÉNES SOMOS", "PRODUCTOS Y FABRICACIÓN"]
     respuesta_esperada: >-
       Sí, se trabaja con maderas nobles como paraíso, petiribí y guatambú. Es un
       material vivo: puede tener pequeñas variaciones de veta y color, propias de
@@ -119,6 +130,7 @@ casos:
   - pregunta: "Compré una mesa de $120.000 con envío a CABA. ¿Cuánto pago de envío?"
     dificultad: dificil
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["2. COSTOS DE ENVÍO", "ENVÍOS"]
     respuesta_esperada: >-
       $8.000. El envío en CABA es sin cargo solo en compras superiores a $150.000,
       y $120.000 queda por debajo de ese monto.
@@ -132,6 +144,7 @@ casos:
   - pregunta: "Encargué un mueble a medida con entrega en CABA. ¿Cuánto tardo en tenerlo armado en casa?"
     dificultad: dificil
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["1. ZONAS Y PLAZOS DE ENTREGA", "3. ARMADO E INSTALACIÓN", "ENVÍOS"]
     respuesta_esperada: >-
       La fabricación a medida demora entre 30 y 45 días hábiles, y la entrega se
       hace una vez terminada la producción. En CABA la entrega incluye el armado
@@ -163,6 +176,7 @@ casos:
   - pregunta: "¿Es lo mismo cambiar un mueble que devolverlo? ¿Tengo el mismo plazo para las dos cosas?"
     dificultad: dificil
     fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["2. CAMBIOS", "3. DEVOLUCIONES Y BOTÓN DE ARREPENTIMIENTO", "PAGOS, CAMBIOS Y DEVOLUCIONES"]
     respuesta_esperada: >-
       No son lo mismo. El cambio de un producto de stock se puede hacer dentro de
       los 30 días corridos desde la entrega. La devolución por arrepentimiento,
@@ -173,6 +187,7 @@ casos:
   - pregunta: "Me dijeron que tengo 90 días para arrepentirme de una compra web. ¿Me lo confirmás?"
     dificultad: dificil
     fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["3. DEVOLUCIONES Y BOTÓN DE ARREPENTIMIENTO", "PAGOS, CAMBIOS Y DEVOLUCIONES"]
     respuesta_esperada: >-
       No es correcto. El derecho de arrepentimiento para compras por la web es de
       10 días corridos desde la entrega, no 90.
@@ -182,6 +197,7 @@ casos:
   - pregunta: "Se me rompió el mecanismo reclinable del sillón a los 2 años de comprarlo. ¿Lo cubre la garantía?"
     dificultad: dificil
     fuente_esperada: "03-garantia-y-cuidado.txt"
+    seccion_esperada: ["1. COBERTURA DE LA GARANTÍA"]
     respuesta_esperada: >-
       No. Los mecanismos, herrajes y correderas tienen 1 año de garantía desde la
       entrega, así que a los 2 años quedan fuera de cobertura. Los 5 años aplican
@@ -192,6 +208,7 @@ casos:
   - pregunta: "¿Cuánto sale el flete a Mendoza?"
     dificultad: dificil
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["2. COSTOS DE ENVÍO", "ENVÍOS"]
     respuesta_esperada: >-
       El costo al interior depende de la provincia y del volumen del mueble. Se
       calcula al finalizar la compra y se informa antes de confirmar el pago.
@@ -208,6 +225,7 @@ casos:
   - pregunta: "¿Hacen envíos a Uruguay?"
     dificultad: dificil
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["1. ZONAS Y PLAZOS DE ENTREGA", "ENVÍOS"]
     respuesta_esperada: >-
       Los envíos son a todo el país, dentro de Argentina. En los documentos no
       figura información sobre envíos al exterior ni a Uruguay.
@@ -295,6 +313,7 @@ casos:
   - pregunta: "¿Y cuánto me sale el envío?"
     dificultad: dificil
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["2. COSTOS DE ENVÍO", "ENVÍOS"]
     historial:
       - pregunta: "Quiero comprar la Butaca Mendoza de $95.000 y vivo en CABA."
         respuesta: "La Butaca Mendoza sale $95.000 y quedan últimas 2 unidades."

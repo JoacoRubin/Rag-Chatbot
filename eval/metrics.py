@@ -44,7 +44,7 @@ def retrieval_hit(fuentes_recuperadas: list[str],
 
 
 def seccion_hit(secciones_recuperadas: list[str],
-                seccion_esperada: str | None) -> bool | None:
+                seccion_esperada: str | list[str] | None) -> bool | None:
     """
     ¿El retrieval trajo la SECCIÓN correcta? Señal más fina que la del archivo.
 
@@ -54,12 +54,18 @@ def seccion_hit(secciones_recuperadas: list[str],
     en un documento con secciones bien distintas, acertar el archivo puede no
     querer decir nada.
 
+    Admite una LISTA por el mismo motivo que `fuente_esperada`: el FAQ resume las
+    políticas, así que la misma respuesta vive en la sección de la política Y en
+    la del FAQ. Recuperar cualquiera de las dos es un acierto.
+
     Devuelve None si el caso no declara sección esperada (no aplica), para que
     esta métrica se pueda adoptar de a poco sin ensuciar el promedio.
     """
     if not seccion_esperada:
         return None
-    return any(seccion_esperada in (s or "") for s in secciones_recuperadas)
+    aceptables = ([seccion_esperada] if isinstance(seccion_esperada, str)
+                  else list(seccion_esperada))
+    return any(esp in (s or "") for esp in aceptables for s in secciones_recuperadas)
 
 
 def hit_rate(hits: list[bool | None]) -> float:

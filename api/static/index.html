@@ -312,6 +312,11 @@
               productos = ev.productos;
             } else if (ev.type === "suggestions") {
               sugerencias = ev.suggestions;
+            } else if (ev.type === "error") {
+              // El backend ya falló y decidió cortar prolijo. En streaming las
+              // cabeceras ya salieron, así que no hay status que mostrar: el
+              // mensaje ES la respuesta. Sin esta rama la burbuja quedaba vacía.
+              throw new Error(ev.message);
             }
           }
         }

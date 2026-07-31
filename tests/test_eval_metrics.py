@@ -7,8 +7,8 @@ golden set contra el RAG vive en eval/run_eval.py (esa sí consume cuota).
 
 TDD: se escriben ANTES de eval/metrics.py (arrancan en rojo).
 """
-from eval.metrics import (cosine_similarity, desglose, hit_rate, resumen,
-                          retrieval_hit, seccion_hit)
+from eval.metrics import (cosine_similarity, desglose, dispersion, hit_rate,
+                          resumen, retrieval_hit, seccion_hit)
 
 
 def test_retrieval_hit_true_cuando_la_fuente_esperada_esta():
@@ -121,6 +121,31 @@ def test_seccion_hit_no_aplica_sin_seccion_esperada():
 
 def test_seccion_hit_tolera_secciones_vacias():
     assert seccion_hit(["", None, "1. COBERTURA"], "COBERTURA") is True
+
+
+# ─── Dispersión entre corridas ────────────────────────────────────────────────
+# Medido en este proyecto: dos corridas idénticas del mismo golden set, con
+# temperatura 0, difieren. Un número suelto invita a leer como mejora lo que es
+# ruido; el rango dice a partir de qué diferencia empieza a significar algo.
+
+
+def test_dispersion_reporta_promedio_y_rango():
+    d = dispersion([0.93, 0.97, 0.95])
+    assert d["n"] == 3
+    assert d["promedio"] == 0.95
+    assert d["min"] == 0.93
+    assert d["max"] == 0.97
+    assert d["rango"] == 0.04
+
+
+def test_una_sola_corrida_tiene_rango_cero():
+    """Con una sola medición no se sabe nada de la dispersión, y el rango 0 lo
+    dice honestamente: no es 'estable', es 'no medido'."""
+    assert dispersion([0.9])["rango"] == 0.0
+
+
+def test_dispersion_sin_datos_no_rompe():
+    assert dispersion([]) == {"n": 0}
 
 
 # ─── Desglose por dificultad ──────────────────────────────────────────────────

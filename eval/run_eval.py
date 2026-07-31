@@ -91,13 +91,16 @@ def _es_cuota_diaria(e: Exception) -> bool:
     """
     True si es el tope DIARIO (500 peticiones), no el de por minuto.
 
-    Los dos llegan como 429 y solo se distinguen por el `quotaId`. La diferencia
-    es total: el de por minuto se pasa esperando unos segundos; el diario no se
-    recupera hasta el día siguiente. Reintentarlo con backoff quema más de un
-    minuto para fallar igual, y deja el motivo real enterrado bajo un error
-    genérico justo cuando hace falta saber por qué se cortó la corrida.
+    La definición vive en `rag.generation` porque es conocimiento sobre el LLM y
+    la usan las dos capas: la API la necesita para elegir entre 503 y 500, y el
+    eval para saber si vale la pena reintentar. Una sola fuente de verdad.
+
+    Acá importa porque el de por minuto se pasa esperando unos segundos y el
+    diario no se recupera hasta el día siguiente: reintentarlo con backoff quema
+    más de un minuto para fallar igual, y deja el motivo real enterrado bajo un
+    error genérico justo cuando hace falta saber por qué se cortó la corrida.
     """
-    return "perday" in str(e).lower().replace(" ", "")
+    return generation.es_cuota_diaria(e)
 
 
 def _es_transitorio(e: Exception) -> bool:
@@ -148,6 +151,14 @@ def main() -> None:
              "y --judge gasta 2 por caso: con 9s se entra cómodo. Poné 0 si tenés "
              "una cuota más alta.",
     )
+    parser.add_argument(
+        "--repeticiones", type=int, default=1,
+        help="Cuántas veces correr el golden set entero. Con más de 1 se reporta "
+             "la DISPERSIÓN entre pasadas: dos corridas idénticas de este eval "
+             "difieren (la inferencia de un LLM no es determinista), así que sin "
+             "el rango no se sabe qué diferencia es mejora y cuál es ruido. "
+             "OJO: multiplica la cuota, y el tier gratis son 500 peticiones/día.",
+    )
     args = parser.parse_args()
 
     casos = cargar_golden(Path(__file__).parent / "golden_set.yaml")
@@ -164,6 +175,21 @@ def main() -> None:
     print(f"Catálogo congelado: {len(productos)} productos "
           f"({sum(1 for p in productos if p.get('disponible') is False)} sin stock).")
 
+    pasadas = []
+    for numero in range(1, args.repeticiones + 1):
+        if args.repeticiones > 1:
+            print(f"\n─────────── pasada {numero}/{args.repeticiones} ───────────")
+        # CRÍTICO entre pasadas: sin limpiar el cache, la segunda devuelve las
+        # respuestas guardadas de la primera, sale idéntica y mide una varianza
+        # de cero que es puro artefacto. Justo lo contrario de lo que se busca.
+        generation._cache_respuestas.clear()
+        pasadas.append(_correr_pasada(casos, modelo, args))
+
+    _reportar(casos, pasadas, args)
+
+
+def _correr_pasada(casos: list[dict], modelo, args) -> dict:
+    """Una pasada completa sobre el golden set. Devuelve las métricas crudas."""
     hits: list[bool | None] = []
     hits_seccion: list[bool | None] = []
     sims: list[float] = []
@@ -241,10 +267,20 @@ def main() -> None:
         else:
             print(f"\n[ERROR] La corrida se cortó en el caso {evaluados + 1}: {e}")
 
+    return {"hits": hits, "hits_seccion": hits_seccion, "sims": sims,
+            "puntajes": puntajes, "etiquetas": etiquetas, "evaluados": evaluados}
+
+
+def _reportar(casos: list[dict], pasadas: list[dict], args) -> None:
+    """Resumen de la última pasada y, si hubo varias, la dispersión entre ellas."""
+    ultima = pasadas[-1]
+    hits, hits_seccion = ultima["hits"], ultima["hits_seccion"]
+    sims, puntajes, etiquetas = ultima["sims"], ultima["puntajes"], ultima["etiquetas"]
+
     if not sims:
         sys.exit("No se evaluó ningún caso; no hay nada que resumir.")
 
-    print(f"\n== RESUMEN ({evaluados}/{len(casos)} casos) ==")
+    print(f"\n== RESUMEN ({ultima['evaluados']}/{len(casos)} casos) ==")
     reporte = metrics.resumen(hits, sims)
     if args.judge:
         reporte["juez_puntaje_promedio"] = round(sum(puntajes) / len(puntajes), 3)
@@ -277,6 +313,23 @@ def main() -> None:
     # el retrieval siempre devuelve K chunks (el umbral se aplica después, en la
     # generación), así que un negativo no puede acertarlo nunca. Lo que se mira
     # en esos casos es el juez o el coseno.
+    # Dispersión entre pasadas: lo único honesto cuando el instrumento tiembla.
+    # Una diferencia MENOR que el rango observado no es una mejora: es ruido.
+    if len(pasadas) > 1:
+        completas = [p for p in pasadas if p["sims"]]
+        print(f"\n  dispersión entre {len(completas)} pasadas:")
+        d_sim = metrics.dispersion(
+            [sum(p["sims"]) / len(p["sims"]) for p in completas])
+        print(f"    similitud     promedio={d_sim['promedio']} "
+              f"min={d_sim['min']} max={d_sim['max']} RANGO={d_sim['rango']}")
+        if args.judge:
+            d_juez = metrics.dispersion(
+                [sum(p["puntajes"]) / len(p["puntajes"])
+                 for p in completas if p["puntajes"]])
+            print(f"    juez          promedio={d_juez['promedio']} "
+                  f"min={d_juez['min']} max={d_juez['max']} RANGO={d_juez['rango']}")
+        print("    → una diferencia MENOR que el rango no es una mejora: es ruido.")
+
     print("\n  marcas: [cat] catálogo · [mt] multi-turno · [sin] síntesis (exige todas"
           " las fuentes)\n          [dif] difícil · [neg] fuera de alcance")
     print("  los casos [neg] y [cat] salen n/a en retrieval y no entran al hit rate:")

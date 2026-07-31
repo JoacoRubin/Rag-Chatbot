@@ -64,6 +64,46 @@ INSTRUCCION_SISTEMA = (
 )
 
 
+# ─── Clasificación de fallas del proveedor ────────────────────────────────────
+# Vive acá y no en la capa HTTP porque es conocimiento sobre el LLM, no sobre
+# HTTP. Lo usan la API (para elegir el código de estado) y el eval (para saber si
+# vale la pena reintentar): una sola definición, sin duplicar.
+
+MENSAJE_CAPACIDAD = (
+    "El asistente está recibiendo muchas consultas en este momento. "
+    "Probá de nuevo en unos minutos."
+)
+
+MENSAJE_CUOTA_DIARIA = (
+    "El asistente alcanzó su límite de consultas del día. Volvé a probar mañana."
+)
+
+
+def es_cuota_diaria(e: Exception) -> bool:
+    """
+    True si es el tope DIARIO de peticiones, no el de por minuto.
+
+    Los dos llegan como 429 y solo se distinguen por el `quotaId`. La diferencia
+    le importa a quien está del otro lado: uno se pasa en segundos, el otro no
+    vuelve hasta el día siguiente. Prometer "probá en un momento" cuando faltan
+    ocho horas es mandar a alguien a reintentar al vacío.
+    """
+    return "perday" in str(e).lower().replace(" ", "")
+
+
+def es_falla_de_capacidad(e: Exception) -> bool:
+    """
+    True si el proveedor dijo "ahora no": cuota agotada o modelo saturado.
+
+    No es un error del sistema —no se rompió nada, se llegó a un tope—, así que
+    tampoco corresponde un 500. Un error de verdad (una API key inválida, un bug)
+    no entra acá: ese sí es 500, y no se arregla esperando.
+    """
+    texto = str(e).lower()
+    return any(s in texto for s in
+               ("429", "resource_exhausted", "503", "unavailable", "overloaded"))
+
+
 def _hay_contexto_relevante(chunks: list[dict],
                             umbral: float = config.RETRIEVAL_MIN_SIMILARITY) -> bool:
     """

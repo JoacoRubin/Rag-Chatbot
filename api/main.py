@@ -110,9 +110,22 @@ def _rate_ok(ip: str, limite: int = RATE_LIMIT) -> bool:
 
 
 def _limite_ok(ip: str, limite: int = RATE_LIMIT) -> bool:
-    """Dispatch de backend: distribuido (Firestore) si está configurado, si no memoria."""
+    """
+    Dispatch de backend: distribuido (Firestore) si está configurado, si no memoria.
+
+    Si Firestore falla se DEGRADA al limitador en memoria, no se deja pasar todo.
+    La diferencia importa: quedarse sin límite es exactamente lo que el límite
+    existe para evitar, así que ante la duda conviene el mecanismo más débil
+    antes que ninguno. Y no es teórico — hoy la API de Firestore ni siquiera está
+    habilitada en el proyecto: sin esto, poner `RATE_LIMIT_BACKEND=firestore`
+    tiraba una excepción en CADA petición y devolvía 500 a todo el mundo.
+    """
     if config.RATE_LIMIT_BACKEND == "firestore":
-        return ratelimit.allow_firestore(ip, limit=limite, window=RATE_WINDOW)
+        try:
+            return ratelimit.allow_firestore(ip, limit=limite, window=RATE_WINDOW)
+        except Exception:
+            logger.warning("Firestore no disponible: se degrada al limitador "
+                           "en memoria (por instancia)", exc_info=True)
     return _rate_ok(ip, limite)
 
 
@@ -224,17 +237,31 @@ def ask(payload: Pregunta, _acceso: bool = Depends(controlar_acceso)) -> dict:
         raise HTTPException(status_code=400, detail="La pregunta no puede estar vacía.")
     try:
         return generation.answer(pregunta)
-    except Exception:
+    except Exception as e:
         # El texto de la excepción NO sale al cliente. Los SDKs meten en sus
         # errores URLs internas, IDs de proyecto y fragmentos de la request; eso
         # es un mapa del sistema regalado a cualquiera que sepa romperlo. Se
         # loguea entero del lado del servidor —donde sí hace falta para
         # diagnosticar— y afuera va un mensaje genérico.
         logger.exception("Fallo generando la respuesta")
-        raise HTTPException(
-            status_code=500,
-            detail="No se pudo generar la respuesta. Probá de nuevo en un momento.",
-        )
+        estado, mensaje = _clasificar_falla(e)
+        raise HTTPException(status_code=estado, detail=mensaje)
+
+
+def _clasificar_falla(e: Exception) -> tuple[int, str]:
+    """
+    Traduce una excepción a (código HTTP, mensaje para la persona).
+
+    Quedarse sin cuota NO es un 500: el servidor no se rompió, llegó a su tope.
+    Es un 503, y la diferencia le importa a cualquier cliente que reintente
+    solo. Y si el tope es DIARIO, el mensaje no puede decir "probá en un
+    momento": faltan horas, no minutos.
+    """
+    if generation.es_falla_de_capacidad(e):
+        if generation.es_cuota_diaria(e):
+            return 503, generation.MENSAJE_CUOTA_DIARIA
+        return 503, generation.MENSAJE_CAPACIDAD
+    return 500, "No se pudo generar la respuesta. Probá de nuevo en un momento."
 
 
 @app.post("/ask/stream")
@@ -263,7 +290,8 @@ def _stream_protegido(pregunta: str, historial: list[dict]):
 
     try:
         yield from generation.answer_stream(pregunta, historial)
-    except Exception:
+    except Exception as e:
         logger.exception("Fallo generando la respuesta (streaming)")
-        yield f"data: {json.dumps({'type': 'error', 'message': 'No se pudo generar la respuesta. Probá de nuevo en un momento.'})}\n\n"
+        _, mensaje = _clasificar_falla(e)
+        yield f"data: {json.dumps({'type': 'error', 'message': mensaje})}\n\n"
         yield 'data: {"type": "done"}\n\n'

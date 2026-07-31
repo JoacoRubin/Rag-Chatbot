@@ -75,6 +75,29 @@ def cosine_similarity(a, b) -> float:
     return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-10))
 
 
+def dispersion(valores: list[float]) -> dict:
+    """
+    Promedio y RANGO de una métrica medida varias veces.
+
+    Existe porque este eval no es un instrumento de precisión: se comprobó que
+    dos corridas idénticas del mismo golden set, con el mismo código y
+    temperatura 0, difieren — la inferencia de un LLM en servidores compartidos
+    no es determinista. Reportar un número solo invita a leer como mejora lo que
+    es ruido. El rango es lo que dice cuánto tembló el instrumento, y por lo
+    tanto qué diferencia empieza a significar algo.
+    """
+    if not valores:
+        return {"n": 0}
+    promedio = sum(valores) / len(valores)
+    return {
+        "n": len(valores),
+        "promedio": round(promedio, 3),
+        "min": round(min(valores), 3),
+        "max": round(max(valores), 3),
+        "rango": round(max(valores) - min(valores), 3),
+    }
+
+
 def desglose(etiquetas: list[str], hits: list[bool | None],
              similitudes: list[float]) -> dict[str, dict]:
     """

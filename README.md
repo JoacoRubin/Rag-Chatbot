@@ -51,6 +51,60 @@ API de productos ─────────────────────
 | Contenedor   | Docker (torch CPU-only)                                  |
 | Cloud        | GCP — Cloud Storage · Cloud Run · Cloud Build · Secret Manager |
 
+## Evaluación
+
+Un RAG sin medición es una demo. Este tiene un **golden set de 30 casos** y un harness
+que lo corre contra el sistema real.
+
+| Tipo de caso | Qué mide |
+|---|---|
+| Documentos (11) | Recuperación y respuesta sobre las políticas |
+| Difíciles (9) | Condicional numérico, síntesis entre documentos, premisa falsa del usuario, vocabulario fuera del corpus, casi-negativos |
+| Catálogo (4) | Agregación (`MAX`), aritmética, filtro por presupuesto, regla de sin-stock — lo que un retrieval **no puede** contestar |
+| Multi-turno (4) | Referencia elíptica, contexto arrastrado y un caso con el **historial falsificado** por el cliente |
+| Negativos (2) | Que el bot sepa decir que no |
+
+Cuatro métricas, cada una tapando el punto ciego de la anterior:
+
+- **`retrieval_hit_rate`** — ¿vino el documento correcto? Los casos negativos salen `n/a`,
+  no `MISS`: el retrieval siempre devuelve K chunks, así que nunca podrían acertar y
+  contarlos hundía el promedio con un fracaso imposible de evitar.
+- **`seccion_hit_rate`** — ¿vino la **sección** correcta? El hit de archivo esconde el caso
+  de traer el documento bueno y el fragmento equivocado, que responde mal igual.
+- **similitud coseno** — señal barata contra la respuesta esperada.
+- **LLM-as-judge** — el desempate. El coseno aprueba *"la garantía es de 1 año"* contra
+  *"la garantía es de 5 años"*, porque mide parecido de texto y no si es cierto.
+
+```bash
+python eval/run_eval.py --solo-retrieval        # sin LLM: CERO cuota, segundos
+python eval/run_eval.py --calibrar-umbral       # CERO cuota
+python eval/run_eval.py --judge --repeticiones 2
+```
+
+**El retrieval se evalúa gratis.** Embeddings y Chroma corren locales; solo la generación
+le pega a la API. Eso permite iterar chunking, umbral, MMR o hybrid sin límite — y fue con
+`--solo-retrieval`, con la cuota diaria agotada, como se encontró que **MMR descartaba el
+mejor candidato del hybrid search**: el chunk salía 1.º en BM25 y 1.º en la fusión RRF, y el
+reranker lo tiraba porque reordenaba por coseno crudo, ignorando la fusión.
+
+## Seguridad y operación
+
+- **IP real detrás del proxy** — Cloud Run no expone la IP del visitante al contenedor. Se
+  lee de `X-Forwarded-For` tomando la **última** entrada: la cabecera la puede empezar el
+  cliente y la infraestructura agrega al final, así que confiar en la primera dejaría rotar
+  IPs falsas. Sin esto, el "límite por IP" era un límite global.
+- **Rate limiting** por IP con purga automática, y bucket propio con techo para el cliente de
+  servicio (exento ≠ ilimitado: un token filtrado sin tope vacía la cuota).
+- **Topes de payload** por Pydantic (422 en el borde). En un RAG un texto sin límite no es un
+  string largo: es cuota quemada, porque todo lo que entra viaja al prompt.
+- **Los errores no filtran las tripas** — el texto de la excepción se loguea del lado del
+  servidor y afuera va un mensaje genérico. Quedarse sin cuota devuelve **503**, no 500: el
+  servidor no se rompió, llegó a su tope.
+- **Historial no confiable** — el cliente manda la conversación previa, así que entra como
+  transcripción rotulada y no como turnos `role: model`. Mínimo privilegio: el cliente no
+  puede escribir las líneas del asistente.
+- **Saneado del catálogo** — es la única fuente del prompt que no controlamos.
+
 ## Setup local
 
 ```bash
@@ -73,15 +127,46 @@ rag/       config · ingest · retrieval · generation · catalog   (núcleo imp
 api/       main.py — FastAPI: POST /ask, /ask/stream, GET /health
 api/static index.html — chat web servido desde la misma API (sin CORS)
 scripts/   run_ingest · query · ask                    (entry points de CLI)
-eval/      golden set + métricas de calidad del RAG (retrieval hit, LLM-as-judge)
-tests/     suite de tests (pytest)
+eval/      golden set · métricas · LLM-as-judge · catálogo congelado
+tests/     251 tests (pytest) — incluye integración HTTP y el JS del front
 ```
+
+Los tests del frontend corren el `<script>` de `index.html` con un DOM mínimo desde node,
+sin jsdom ni framework; se saltean solos si node no está instalado.
+
+## Límites conocidos
+
+Un número sin sus límites es marketing. Estos están medidos, no supuestos:
+
+- **El eval no es un instrumento de precisión.** Dos corridas idénticas, con el mismo
+  código y `temperature=0`, difirieron en **12 de 30 casos** (un veredicto se dio vuelta por
+  completo). La inferencia de un LLM en servidores compartidos no es determinista: batching
+  dinámico y punto flotante no asociativo en GPU. Conclusión práctica: una diferencia menor
+  que el rango observado es ruido, y las mejoras se verifican **caso por caso**. Por eso
+  existe `--repeticiones`.
+- **El umbral de relevancia no evita alucinaciones.** Calibrado contra el golden set, los
+  grupos **se solapan**: una pregunta fuera de alcance puntúa 0.568, más alto que 14 de las
+  22 legítimas. No existe umbral que los separe. Lo que evita las invenciones es el
+  *grounding* del prompt; el umbral es un ahorro de cuota.
+- **Rate limit por instancia.** Con `RATE_LIMIT_BACKEND=memory` y `maxScale=3`, el límite
+  efectivo por IP es hasta 3× el configurado. Hay backend distribuido (Firestore) opt-in.
+- **El corpus es chico y limpio** (5 documentos, sin contradicciones). Sobre eso el sistema
+  da ~100% y el benchmark deja de informar: lo que falta no son más preguntas, es un corpus
+  más sucio.
 
 ## Qué demuestra
 
-- **Data Engineering** — pipeline reproducible de ingesta, procesamiento y almacenamiento
-  de datos no estructurados, con origen en Cloud Storage.
-- **AI Engineering** — embeddings, búsqueda semántica, prompt engineering y *grounding*
-  con un LLM en producción (no un notebook).
-- **Cloud / DevOps** — containerización y deploy en un servicio administrado con gestión
-  de secretos e infraestructura mínima documentada.
+- **Data Engineering** — pipeline reproducible de ingesta, chunking consciente de la
+  estructura del documento, embeddings y almacenamiento vectorial, con origen en Cloud
+  Storage y la ingesta desacoplada del deploy.
+- **AI Engineering** — retrieval híbrido (semántico + BM25 vía RRF) con reranking MMR,
+  *grounding* con un LLM en producción, contextualización de la consulta en multi-turno, y
+  **evaluación con golden set y LLM-as-judge** — incluyendo saber qué mide cada métrica y
+  qué no.
+- **Cloud / DevOps** — containerización, deploy en servicio administrado, secretos
+  gestionados, rate limiting, observabilidad y degradación honesta ante falta de capacidad.
+
+Lo que más se trabajó no fue hacerlo andar, sino **saber por qué anda y dónde no**. La
+sección de *Límites conocidos* está medida: tres mecanismos que se veían bien en el código
+—el hybrid search, el umbral de relevancia y la redundancia del corpus— resultaron no hacer
+lo que parecía, y se descubrió midiendo, no leyendo.

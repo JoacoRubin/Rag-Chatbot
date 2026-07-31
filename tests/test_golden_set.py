@@ -29,12 +29,18 @@ def test_el_golden_set_tiene_casos():
     assert len(cargar_casos()) > 0
 
 
+def _fuentes_esperadas(caso: dict) -> list[str]:
+    """`fuente_esperada` admite un string o una lista: se normaliza a lista."""
+    valor = caso.get("fuente_esperada")
+    if not valor:
+        return []
+    return [valor] if isinstance(valor, str) else list(valor)
+
+
 def test_toda_fuente_esperada_existe_en_docs_dir():
     """Cada `fuente_esperada` tiene que ser un documento REAL del corpus activo."""
     disponibles = {p.name for p in config.DOCS_DIR.iterdir() if p.is_file()}
-    esperadas = {
-        c["fuente_esperada"] for c in cargar_casos() if c.get("fuente_esperada")
-    }
+    esperadas = {f for c in cargar_casos() for f in _fuentes_esperadas(c)}
     faltantes = esperadas - disponibles
     assert not faltantes, (
         f"El golden set apunta a documentos que no están en {config.DOCS_DIR}: "
@@ -66,3 +72,18 @@ def test_todo_caso_tiene_pregunta_y_respuesta_esperada():
 def test_no_hay_preguntas_duplicadas():
     preguntas = [c["pregunta"].strip().lower() for c in cargar_casos()]
     assert len(preguntas) == len(set(preguntas))
+
+
+def test_ninguna_lista_de_fuentes_tiene_repetidos():
+    """Un duplicado en la lista no rompe, pero delata un copy-paste sin revisar."""
+    for caso in cargar_casos():
+        fuentes = _fuentes_esperadas(caso)
+        assert len(fuentes) == len(set(fuentes)), caso["pregunta"]
+
+
+def test_no_se_aceptan_todas_las_fuentes_como_validas():
+    """Guardarraíl anti-autoengaño: si un caso acepta CUALQUIER documento del
+    corpus, el hit rate deja de medir nada y siempre da 1.0."""
+    total = len([p for p in config.DOCS_DIR.iterdir() if p.is_file()])
+    for caso in cargar_casos():
+        assert len(_fuentes_esperadas(caso)) < total, caso["pregunta"]

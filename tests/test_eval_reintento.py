@@ -1,0 +1,92 @@
+"""
+Tests del reintento ante cuota agotada (eval/run_eval.py).
+
+Por qué existe: el tier gratis de Gemini permite 15 peticiones por MINUTO. Con
+`--judge` el eval hace 2 llamadas por caso, así que revienta a mitad de la
+corrida con un 429 — y peor, se lleva puestos todos los resultados ya
+calculados. Una herramienta de medición que no sobrevive al rate limit de su
+proveedor no mide nada.
+
+El 429 acá NO es un error: es contrapresión. La respuesta correcta es esperar,
+no abortar.
+"""
+import pytest
+
+from eval import run_eval
+
+
+class CuotaAgotada(Exception):
+    """Imita el ClientError del SDK: el 429 viaja adentro del texto."""
+
+    def __str__(self):
+        return ("429 RESOURCE_EXHAUSTED. Quota exceeded for metric: "
+                "generate_content_free_tier_requests, limit: 15")
+
+
+def test_reintenta_y_termina_devolviendo_el_resultado():
+    intentos = {"n": 0}
+    dormido = []
+
+    def flaky():
+        intentos["n"] += 1
+        if intentos["n"] < 3:
+            raise CuotaAgotada()
+        return "ok"
+
+    assert run_eval._reintentar(flaky, dormir=dormido.append) == "ok"
+    assert intentos["n"] == 3
+    assert len(dormido) == 2            # esperó entre intento e intento
+
+
+def test_la_espera_crece_entre_intentos():
+    """Backoff: si la cuota está saturada, insistir cada 1s la satura más."""
+    dormido = []
+
+    def siempre_falla():
+        raise CuotaAgotada()
+
+    with pytest.raises(CuotaAgotada):
+        run_eval._reintentar(siempre_falla, intentos=4, dormir=dormido.append)
+
+    assert dormido == sorted(dormido)
+    assert dormido[-1] > dormido[0]
+
+
+def test_no_reintenta_un_error_que_no_es_de_cuota():
+    """Una API key inválida no se arregla esperando: tiene que fallar rápido."""
+    llamadas = {"n": 0}
+
+    def error_real():
+        llamadas["n"] += 1
+        raise ValueError("API key inválida")
+
+    with pytest.raises(ValueError):
+        run_eval._reintentar(error_real, dormir=lambda s: None)
+    assert llamadas["n"] == 1
+
+
+def test_el_exito_al_primer_intento_no_duerme():
+    dormido = []
+    assert run_eval._reintentar(lambda: 42, dormir=dormido.append) == 42
+    assert dormido == []
+
+
+def test_reconoce_las_fallas_transitorias_por_texto():
+    assert run_eval._es_transitorio(CuotaAgotada()) is True
+    assert run_eval._es_transitorio(TimeoutError("The read operation timed out")) is True
+    assert run_eval._es_transitorio(OSError("connection reset by peer")) is True
+    assert run_eval._es_transitorio(ValueError("API key inválida")) is False
+
+
+def test_el_timeout_tambien_se_reintenta():
+    """Un timeout es la otra forma en que el tier gratis dice 'ahora no'."""
+    intentos = {"n": 0}
+
+    def flaky():
+        intentos["n"] += 1
+        if intentos["n"] < 2:
+            raise TimeoutError("The read operation timed out")
+        return "ok"
+
+    assert run_eval._reintentar(flaky, dormir=lambda s: None) == "ok"
+    assert intentos["n"] == 2

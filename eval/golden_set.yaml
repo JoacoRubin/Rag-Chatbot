@@ -1,44 +1,55 @@
 # Golden set de evaluación del RAG (Tier 1.1).
 #
-# Cada caso tiene: la pregunta, la fuente donde REALMENTE vive la respuesta
+# Cada caso tiene: la pregunta, la(s) fuente(s) donde REALMENTE vive la respuesta
 # (para medir si el retrieval acertó) y la respuesta esperada (para medir cuán
 # parecida es la que genera el LLM).
 #
+# `fuente_esperada` admite un string o una LISTA. La lista no es para aflojar la
+# métrica: es porque este corpus tiene redundancia deliberada — el documento 05
+# es un FAQ que resume lo que dicen 01 a 04. Cuando la respuesta vive de verdad
+# en dos documentos, exigir uno puntual mide cuál quedó primero en el ranking, no
+# si el retrieval encontró la información. Cada lista de acá se verificó a mano
+# contra los documentos; los casos cuya respuesta vive en UN solo lugar siguen
+# teniendo una sola fuente, para que la métrica siga discriminando.
+#
 # `fuente_esperada: null` marca un caso NEGATIVO: la pregunta NO está en los
-# documentos y el RAG debe negarse a responder en vez de inventar.
+# documentos y el RAG debe negarse a responder. En esos casos el retrieval sale
+# `n/a` y queda FUERA del hit rate — el retrieval siempre devuelve K chunks (el
+# umbral se aplica después, en la generación), así que un negativo no puede
+# acertarlo nunca. Ahí lo que se mide es la respuesta, no la recuperación.
 #
 # Reglas para no dejarlo podrir (las cuida tests/test_golden_set.py):
-#   - Toda `fuente_esperada` tiene que existir en `config.DOCS_DIR`. Si migrás de
-#     corpus, este archivo migra con él o el eval mide un corpus fantasma.
-#   - La `respuesta_esperada` de los casos negativos tiene que ser EXACTAMENTE
-#     `generation.MENSAJE_SIN_CONTEXTO`. Si no, una respuesta correcta puntúa
-#     mal solo porque el mensaje de fallback cambió de redacción.
+#   - Toda fuente esperada tiene que existir en `config.DOCS_DIR`.
+#   - Ningún caso puede aceptar TODOS los documentos como válidos (si no, el hit
+#     rate da 1.0 siempre y deja de medir).
+#   - La `respuesta_esperada` de los negativos tiene que ser EXACTAMENTE
+#     `generation.MENSAJE_SIN_CONTEXTO`.
 #
-# Nota sobre el doc 05 (FAQ): resume a propósito lo que dicen 02, 03 y 04. Varios
-# casos podrían legítimamente recuperarlo; se apunta al documento de política
-# (el que tiene el detalle completo), no al resumen.
+# Regla de redacción: la respuesta esperada cubre lo que la PREGUNTA pide, ni más
+# ni menos. Meter datos que no se preguntaron hace que una respuesta correcta
+# puntúe PARCIAL, y eso no es rigor: es ruido en la medición.
 
 casos:
-  # ── Documento 01: la empresa, showroom, fabricación a medida ────────────────
+  # ── La empresa, showroom, fabricación a medida ──────────────────────────────
   - pregunta: "¿Dónde queda el showroom y en qué horarios atienden?"
-    fuente_esperada: "01-sobre-hermanos-jota.txt"
+    fuente_esperada: ["01-sobre-hermanos-jota.txt", "05-preguntas-frecuentes.txt"]
     respuesta_esperada: >-
       En Av. San Juan 2847, barrio de San Cristóbal, CABA. Atiende de lunes a
       viernes de 9:00 a 18:00 y sábados de 10:00 a 13:00. Domingos y feriados
       cerrado.
 
   - pregunta: "¿Qué seña piden para empezar a fabricar un mueble a medida?"
-    fuente_esperada: "01-sobre-hermanos-jota.txt"
+    fuente_esperada: ["01-sobre-hermanos-jota.txt", "05-preguntas-frecuentes.txt"]
     respuesta_esperada: >-
-      Una seña del 50% para iniciar la producción. La fabricación a medida demora
-      entre 30 y 45 días hábiles.
+      Una seña del 50% para iniciar la producción.
 
-  # ── Documento 02: envíos y entregas ─────────────────────────────────────────
+  # ── Envíos y entregas ───────────────────────────────────────────────────────
   - pregunta: "¿Cuánto cuesta el envío a GBA?"
-    fuente_esperada: "02-envios-y-entregas.txt"
+    fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
     respuesta_esperada: >-
       GBA tiene un costo fijo de $12.000, sin importar el monto de la compra.
 
+  # Este vive SOLO en el documento de envíos: el FAQ no lo cubre.
   - pregunta: "¿Qué hago si el mueble me llega dañado por el transporte?"
     fuente_esperada: "02-envios-y-entregas.txt"
     respuesta_esperada: >-
@@ -47,13 +58,14 @@ casos:
       reemplazo o la reparación sin costo.
 
   - pregunta: "¿El mueble llega armado?"
-    fuente_esperada: "02-envios-y-entregas.txt"
+    fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
     respuesta_esperada: >-
       En CABA y GBA la entrega incluye el armado sin costo adicional. Al interior
       los muebles viajan desarmados o semi-armados, con instrucciones y la
       tornillería incluidas.
 
-  # ── Documento 03: garantía y cuidado ────────────────────────────────────────
+  # ── Garantía y cuidado ──────────────────────────────────────────────────────
+  # Las exclusiones de la garantía viven SOLO en el documento de garantía.
   - pregunta: "¿La garantía cubre el daño por dejar el mueble al sol?"
     fuente_esperada: "03-garantia-y-cuidado.txt"
     respuesta_esperada: >-
@@ -61,34 +73,32 @@ casos:
       extrema ni las fuentes de calor, que pueden decolorar o deformar la madera.
 
   - pregunta: "¿Cada cuánto hay que pasarle cera o aceite a la madera?"
-    fuente_esperada: "03-garantia-y-cuidado.txt"
+    fuente_esperada: ["03-garantia-y-cuidado.txt", "05-preguntas-frecuentes.txt"]
     respuesta_esperada: >-
-      Una o dos veces al año, para nutrir la terminación. Conviene consultar cuál
-      es el producto adecuado según la madera de la pieza.
+      Una o dos veces al año, para nutrir la terminación.
 
-  # ── Documento 04: pagos, cambios y devoluciones ─────────────────────────────
+  # ── Pagos, cambios y devoluciones ───────────────────────────────────────────
   - pregunta: "¿Hay descuento si pago por transferencia bancaria?"
-    fuente_esperada: "04-pagos-cambios-devoluciones.txt"
+    fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
     respuesta_esperada: >-
       Sí, 10% de descuento sobre el precio de lista pagando por transferencia
       bancaria.
 
   - pregunta: "¿Cuántos días tengo para arrepentirme de una compra hecha por la web?"
-    fuente_esperada: "04-pagos-cambios-devoluciones.txt"
+    fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
     respuesta_esperada: >-
       10 días corridos desde la entrega, sin necesidad de justificar el motivo,
-      por la Ley de Defensa del Consumidor. El producto debe estar sin uso y en su
-      embalaje original.
+      por la Ley de Defensa del Consumidor.
 
   - pregunta: "¿Puedo devolver un mueble hecho a medida?"
-    fuente_esperada: "04-pagos-cambios-devoluciones.txt"
+    fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
     respuesta_esperada: >-
       No. Los muebles a medida, por ser productos personalizados, no admiten
       cambio ni devolución una vez iniciada la producción.
 
-  # ── Documento 05: FAQ (formato pregunta/respuesta) ──────────────────────────
+  # ── Materiales ──────────────────────────────────────────────────────────────
   - pregunta: "¿Los muebles son de madera maciza de verdad?"
-    fuente_esperada: "05-preguntas-frecuentes.txt"
+    fuente_esperada: ["05-preguntas-frecuentes.txt", "01-sobre-hermanos-jota.txt"]
     respuesta_esperada: >-
       Sí, se trabaja con maderas nobles como paraíso, petiribí y guatambú. Es un
       material vivo: puede tener pequeñas variaciones de veta y color, propias de
@@ -96,9 +106,9 @@ casos:
 
   # ── Casos NEGATIVOS: fuera del alcance de las fuentes ───────────────────────
   # El primero es obviamente ajeno. El segundo es el interesante: menciona San
-  # Cristóbal, así que el retrieval SÍ va a traer los chunks del showroom con
-  # buena similitud. Mide lo que de verdad importa — que tener contexto parecido
-  # no alcance para que el modelo se ponga a inventar.
+  # Cristóbal, así que el retrieval SÍ trae los chunks del showroom con buena
+  # similitud. Mide lo que de verdad importa — que tener contexto parecido no
+  # alcance para que el modelo se ponga a inventar.
   - pregunta: "¿Quién ganó el mundial de fútbol de 2022?"
     fuente_esperada: null
     respuesta_esperada: "Con eso no te puedo ayudar, pero sí con envíos, garantía, pagos, cuidado de los muebles y el catálogo. ¿Querés que veamos algo de eso?"

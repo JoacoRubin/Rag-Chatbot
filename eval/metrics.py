@@ -12,22 +12,30 @@ import numpy as np
 
 
 def retrieval_hit(fuentes_recuperadas: list[str],
-                  fuente_esperada: str | list[str] | None) -> bool | None:
+                  fuente_esperada: str | list[str] | None = None,
+                  fuentes_requeridas: list[str] | None = None) -> bool | None:
     """
-    ¿El retrieval trajo alguna fuente aceptable? True / False / None (no aplica).
+    ¿El retrieval trajo lo que hacía falta? True / False / None (no aplica).
 
-    `fuente_esperada` admite una LISTA porque un corpus real tiene redundancia
-    legítima: un FAQ resume lo que dicen las políticas, y la respuesta vive de
-    verdad en los dos documentos. Exigir uno puntual mide qué documento quedó
-    primero, no si el retrieval encontró la información.
+    Hay DOS semánticas, y confundirlas arruina la medición:
 
-    Con `None` el caso es NEGATIVO (pregunta fuera de los documentos) y la
-    métrica NO APLICA. Y esto es lo importante: el retrieval siempre devuelve K
-    chunks —el umbral de relevancia se aplica después, en la generación—, así que
-    un negativo jamás puede "acertar" el retrieval. Contarlo como fallo mete en
-    el promedio un fracaso imposible de evitar. Lo que se mide en un caso
-    negativo es la RESPUESTA (que el bot se haya negado), no el retrieval.
+    - `fuentes_requeridas` → tienen que estar TODAS. Es para preguntas de
+      SÍNTESIS, cuya respuesta correcta exige combinar dos documentos. Recuperar
+      uno solo no es medio acierto: es una respuesta incompleta.
+    - `fuente_esperada` → basta con UNA de la lista. Es para la redundancia
+      legítima del corpus (un FAQ que resume las políticas): la respuesta vive
+      de verdad en los dos lados, y exigir uno puntual mide qué documento quedó
+      primero en el ranking, no si el retrieval encontró la información.
+
+    Con ambas en None el caso es NEGATIVO (pregunta fuera de los documentos) y la
+    métrica NO APLICA. Esto importa: el retrieval siempre devuelve K chunks —el
+    umbral de relevancia se aplica después, en la generación—, así que un negativo
+    jamás puede "acertar" el retrieval. Contarlo como fallo mete en el promedio un
+    fracaso imposible de evitar. Lo que se mide ahí es la RESPUESTA (que el bot se
+    haya negado), no la recuperación.
     """
+    if fuentes_requeridas:
+        return all(f in fuentes_recuperadas for f in fuentes_requeridas)
     if fuente_esperada is None:
         return None
     aceptables = ([fuente_esperada] if isinstance(fuente_esperada, str)
@@ -46,6 +54,24 @@ def cosine_similarity(a, b) -> float:
     a = np.asarray(a, dtype=float)
     b = np.asarray(b, dtype=float)
     return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-10))
+
+
+def desglose(etiquetas: list[str], hits: list[bool | None],
+             similitudes: list[float]) -> dict[str, dict]:
+    """
+    Agrupa las métricas por etiqueta (se usa para separar fácil de difícil).
+
+    Un promedio único mezcla dos preguntas que conviene no mezclar: "¿rompí algo
+    que ya andaba?" (los casos fáciles, que funcionan de test de regresión) y
+    "¿cuánto me falta en lo difícil?" (los casos nuevos, que son la brújula). El
+    mismo dato, separado, informa el doble.
+    """
+    grupos: dict[str, dict] = {}
+    for etiqueta, hit, sim in zip(etiquetas, hits, similitudes):
+        g = grupos.setdefault(etiqueta, {"hits": [], "sims": []})
+        g["hits"].append(hit)
+        g["sims"].append(sim)
+    return {k: resumen(v["hits"], v["sims"]) for k, v in grupos.items()}
 
 
 def resumen(hits: list[bool | None], similitudes: list[float]) -> dict:

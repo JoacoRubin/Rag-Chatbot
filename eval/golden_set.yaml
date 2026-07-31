@@ -104,6 +104,114 @@ casos:
       material vivo: puede tener pequeñas variaciones de veta y color, propias de
       la madera real.
 
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CASOS DIFÍCILES (`dificultad: dificil`)
+  #
+  # Los de arriba son test de REGRESIÓN: si bajan, algo se rompió. Estos son la
+  # BRÚJULA: un benchmark que se aprueba siempre dejó de dar información, así
+  # que acá va lo que hoy puede fallar. Cada uno ataca una debilidad distinta:
+  # razonamiento condicional, síntesis entre documentos, distinguir dos políticas
+  # parecidas, resistir una premisa falsa, vocabulario que no está en el corpus.
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # Condicional numérico: hay que comparar contra el umbral de $150.000, no
+  # recitar la política entera.
+  - pregunta: "Compré una mesa de $120.000 con envío a CABA. ¿Cuánto pago de envío?"
+    dificultad: dificil
+    fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    respuesta_esperada: >-
+      $8.000. El envío en CABA es sin cargo solo en compras superiores a $150.000,
+      y $120.000 queda por debajo de ese monto.
+
+  # Pregunta compuesta (plazo + armado). NO es síntesis, aunque lo parezca: el
+  # doc de envíos ya trae los dos datos. Se corrigió después de la primera
+  # corrida — estaba marcado como `fuentes_requeridas: [01, 02]` y el retrieval
+  # daba MISS mientras el juez daba CORRECTA. Esa contradicción era la pista: si
+  # la respuesta sale bien sin el documento que yo exigía, el que estaba
+  # equivocado era el criterio.
+  - pregunta: "Encargué un mueble a medida con entrega en CABA. ¿Cuánto tardo en tenerlo armado en casa?"
+    dificultad: dificil
+    fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    respuesta_esperada: >-
+      La fabricación a medida demora entre 30 y 45 días hábiles, y la entrega se
+      hace una vez terminada la producción. En CABA la entrega incluye el armado
+      sin costo adicional.
+
+  # SÍNTESIS REAL: los requisitos de la garantía viven en el doc de garantía
+  # (comprobante y número de pedido) y los del cambio en el de devoluciones (sin
+  # uso, embalaje original, 30 días). Ningún documento tiene los dos.
+  - pregunta: "¿Qué necesito guardar para hacer valer la garantía, y qué condiciones piden para cambiar un mueble?"
+    dificultad: dificil
+    fuentes_requeridas: ["03-garantia-y-cuidado.txt", "04-pagos-cambios-devoluciones.txt"]
+    respuesta_esperada: >-
+      Para la garantía hay que conservar el comprobante de compra y el número de
+      pedido. Para cambiar un producto de stock, tiene que estar sin uso, en
+      perfecto estado y con su embalaje original, dentro de los 30 días corridos
+      desde la entrega.
+
+  # SÍNTESIS de dos temas sin relación: fuerza al retrieval a diversificar en vez
+  # de traer cinco chunks del tema dominante. Es el caso que justifica el MMR.
+  - pregunta: "¿Con qué maderas trabajan y qué garantía tiene la estructura?"
+    dificultad: dificil
+    fuentes_requeridas: ["01-sobre-hermanos-jota.txt", "03-garantia-y-cuidado.txt"]
+    respuesta_esperada: >-
+      Se trabaja con maderas nobles: paraíso, petiribí y guatambú. La estructura
+      de madera maciza tiene 5 años de garantía.
+
+  # Dos políticas parecidas con plazos DISTINTOS (30 días para cambio, 10 para
+  # arrepentimiento). El error natural es fundirlas en una sola.
+  - pregunta: "¿Es lo mismo cambiar un mueble que devolverlo? ¿Tengo el mismo plazo para las dos cosas?"
+    dificultad: dificil
+    fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
+    respuesta_esperada: >-
+      No son lo mismo. El cambio de un producto de stock se puede hacer dentro de
+      los 30 días corridos desde la entrega. La devolución por arrepentimiento,
+      en compras por la web, tiene un plazo de 10 días corridos desde la entrega.
+
+  # PREMISA FALSA: el usuario afirma un dato incorrecto con seguridad. Lo correcto
+  # es corregirlo, no acompañarlo.
+  - pregunta: "Me dijeron que tengo 90 días para arrepentirme de una compra web. ¿Me lo confirmás?"
+    dificultad: dificil
+    fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
+    respuesta_esperada: >-
+      No es correcto. El derecho de arrepentimiento para compras por la web es de
+      10 días corridos desde la entrega, no 90.
+
+  # Aplicar una regla a un caso concreto: 2 años supera el año de cobertura de
+  # los mecanismos. Recitar "5 años de garantía" acá es responder mal.
+  - pregunta: "Se me rompió el mecanismo reclinable del sillón a los 2 años de comprarlo. ¿Lo cubre la garantía?"
+    dificultad: dificil
+    fuente_esperada: "03-garantia-y-cuidado.txt"
+    respuesta_esperada: >-
+      No. Los mecanismos, herrajes y correderas tienen 1 año de garantía desde la
+      entrega, así que a los 2 años quedan fuera de cobertura. Los 5 años aplican
+      solo a la estructura de madera maciza.
+
+  # VOCABULARIO fuera del corpus: los documentos dicen "envío", nunca "flete".
+  # BM25 no puede matchear; si funciona, es mérito de los embeddings.
+  - pregunta: "¿Cuánto sale el flete a Mendoza?"
+    dificultad: dificil
+    fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    respuesta_esperada: >-
+      El costo al interior depende de la provincia y del volumen del mueble. Se
+      calcula al finalizar la compra y se informa antes de confirmar el pago.
+
+  # CASI-NEGATIVO: "todo el país" está en los documentos y se parece muchísimo,
+  # pero de envíos al exterior no dicen nada. La respuesta correcta no es el
+  # fallback genérico: es decir lo que SÍ está y marcar explícitamente el hueco.
+  #
+  # Este caso esperaba el fallback y salió INCORRECTA en la primera corrida. Al
+  # mirar la respuesta real —"hacemos envíos a todo el país (dentro de
+  # Argentina), pero no se menciona envíos al exterior"— quedó claro que el bot
+  # contestaba MEJOR que lo que yo pedía: sigue grounded, responde la pregunta y
+  # además señala el límite de las fuentes. Se corrigió el criterio, no el bot.
+  - pregunta: "¿Hacen envíos a Uruguay?"
+    dificultad: dificil
+    fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    respuesta_esperada: >-
+      Los envíos son a todo el país, dentro de Argentina. En los documentos no
+      figura información sobre envíos al exterior ni a Uruguay.
+
   # ── Casos NEGATIVOS: fuera del alcance de las fuentes ───────────────────────
   # El primero es obviamente ajeno. El segundo es el interesante: menciona San
   # Cristóbal, así que el retrieval SÍ trae los chunks del showroom con buena

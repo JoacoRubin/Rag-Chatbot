@@ -88,9 +88,10 @@ def main() -> None:
     casos = cargar_golden(Path(__file__).parent / "golden_set.yaml")
     modelo = retrieval._modelo()   # el MISMO modelo de embeddings del pipeline
 
-    hits: list[bool] = []
+    hits: list[bool | None] = []
     sims: list[float] = []
     puntajes: list[float] = []
+    etiquetas: list[str] = []
 
     print(f"Evaluando {len(casos)} casos{' (con juez LLM)' if args.judge else ''}...\n")
     evaluados = 0
@@ -98,18 +99,26 @@ def main() -> None:
         for caso in casos:
             pregunta = caso["pregunta"]
             fuente_esperada = caso.get("fuente_esperada")
+            requeridas = caso.get("fuentes_requeridas")
+            dificultad = caso.get("dificultad", "facil")
             esperada = caso["respuesta_esperada"]
 
             r = _reintentar(lambda: generation.answer(pregunta))
             fuentes = [s["fuente"] for s in r["sources"]]
 
-            hit = metrics.retrieval_hit(fuentes, fuente_esperada)
+            hit = metrics.retrieval_hit(fuentes, fuente_esperada, requeridas)
             sim = metrics.cosine_similarity(modelo.encode(r["answer"]), modelo.encode(esperada))
             hits.append(hit)
             sims.append(sim)
+            etiquetas.append(dificultad)
 
             marca = "n/a " if hit is None else ("HIT " if hit else "MISS")
-            tipo = "[neg]" if fuente_esperada is None else "     "
+            if requeridas:
+                tipo = "[sin]"                       # síntesis: exige TODAS
+            elif fuente_esperada is None:
+                tipo = "[neg]"
+            else:
+                tipo = "[dif]" if dificultad == "dificil" else "     "
             linea = f"[{marca}]{tipo} sim={sim:.2f}"
 
             if args.judge:
@@ -142,6 +151,18 @@ def main() -> None:
         reporte["juez_correctas"] = f"{puntajes.count(1.0)}/{len(puntajes)}"
     for clave, valor in reporte.items():
         print(f"  {clave}: {valor}")
+
+    # Desglose por dificultad: los fáciles son test de REGRESIÓN (si bajan, algo
+    # se rompió); los difíciles son la BRÚJULA (ahí está lo que falta mejorar).
+    # Mezclados en un promedio único, ninguno de los dos se puede leer.
+    por_dificultad = metrics.desglose(etiquetas, hits, sims)
+    if len(por_dificultad) > 1:
+        print("\n  por dificultad:")
+        for etiqueta in sorted(por_dificultad):
+            d = por_dificultad[etiqueta]
+            print(f"    {etiqueta:8s} n={d['n']:<3} "
+                  f"hit_rate={d['retrieval_hit_rate']:<6} "
+                  f"sim={d['answer_similarity_promedio']}")
 
     # Nota metodológica: los casos [neg] miden que el bot SE NIEGUE a responder.
     # Salen como `n/a` en la columna del retrieval y quedan FUERA del hit rate:

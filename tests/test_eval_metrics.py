@@ -7,7 +7,8 @@ golden set contra el RAG vive en eval/run_eval.py (esa sí consume cuota).
 
 TDD: se escriben ANTES de eval/metrics.py (arrancan en rojo).
 """
-from eval.metrics import cosine_similarity, hit_rate, resumen, retrieval_hit
+from eval.metrics import (cosine_similarity, desglose, hit_rate, resumen,
+                          retrieval_hit)
 
 
 def test_retrieval_hit_true_cuando_la_fuente_esperada_esta():
@@ -31,6 +32,32 @@ def test_acepta_una_lista_de_fuentes_validas():
 
 def test_falla_si_no_esta_ninguna_de_las_fuentes_validas():
     assert retrieval_hit(["otra.txt"], ["politica.txt", "faq.txt"]) is False
+
+
+# ─── Síntesis: TODAS las fuentes, no cualquiera ───────────────────────────────
+# Una pregunta que exige combinar dos documentos no se aprueba recuperando uno.
+# `fuente_esperada` significa "basta con una" (redundancia legítima del corpus);
+# `fuentes_requeridas` significa "tienen que estar todas". Sin esta distinción,
+# un caso de síntesis se aprueba a medias y la métrica no mide lo que promete.
+
+
+def test_sintesis_exige_todas_las_fuentes():
+    assert retrieval_hit(["a.txt", "b.txt"], fuentes_requeridas=["a.txt", "b.txt"]) is True
+
+
+def test_sintesis_falla_si_falta_una_fuente():
+    assert retrieval_hit(["a.txt"], fuentes_requeridas=["a.txt", "b.txt"]) is False
+
+
+def test_sintesis_tolera_fuentes_de_mas():
+    """Traer contexto extra no es un error: lo que importa es que estén las dos."""
+    assert retrieval_hit(["a.txt", "z.txt", "b.txt"],
+                         fuentes_requeridas=["a.txt", "b.txt"]) is True
+
+
+def test_las_requeridas_tienen_prioridad_sobre_las_aceptables():
+    assert retrieval_hit(["a.txt"], fuente_esperada=["a.txt"],
+                         fuentes_requeridas=["a.txt", "b.txt"]) is False
 
 
 # ─── Casos negativos: NO APLICA, que no es lo mismo que fallar ────────────────
@@ -70,6 +97,30 @@ def test_resumen_agrega_hits_y_similitudes():
     assert r["n"] == 2
     assert r["retrieval_hit_rate"] == 0.5
     assert r["answer_similarity_promedio"] == 0.7
+
+
+# ─── Desglose por dificultad ──────────────────────────────────────────────────
+# Un promedio único mezcla dos preguntas distintas: "¿rompí algo que andaba?" y
+# "¿cuánto me falta en lo difícil?". Separadas, el mismo número informa el doble.
+
+
+def test_desglose_separa_los_grupos():
+    d = desglose(["facil", "facil", "dificil"], [True, True, False], [0.9, 0.9, 0.5])
+    assert d["facil"]["retrieval_hit_rate"] == 1.0
+    assert d["dificil"]["retrieval_hit_rate"] == 0.0
+    assert d["facil"]["n"] == 2
+    assert d["dificil"]["n"] == 1
+
+
+def test_el_desglose_respeta_los_no_aplica():
+    d = desglose(["dificil", "dificil"], [None, True], [1.0, 0.8])
+    assert d["dificil"]["n"] == 2
+    assert d["dificil"]["n_con_fuente_esperada"] == 1
+    assert d["dificil"]["retrieval_hit_rate"] == 1.0
+
+
+def test_desglose_vacio_no_rompe():
+    assert desglose([], [], []) == {}
 
 
 def test_el_resumen_excluye_los_no_aplica_del_hit_rate():

@@ -29,12 +29,25 @@ def test_el_golden_set_tiene_casos():
     assert len(cargar_casos()) > 0
 
 
+DIFICULTADES = {"facil", "dificil"}
+
+
 def _fuentes_esperadas(caso: dict) -> list[str]:
-    """`fuente_esperada` admite un string o una lista: se normaliza a lista."""
+    """Todas las fuentes que nombra un caso, sean aceptables o requeridas."""
     valor = caso.get("fuente_esperada")
-    if not valor:
-        return []
-    return [valor] if isinstance(valor, str) else list(valor)
+    fuentes = [] if not valor else ([valor] if isinstance(valor, str) else list(valor))
+    return fuentes + list(caso.get("fuentes_requeridas") or [])
+
+
+def _es_negativo(caso: dict) -> bool:
+    """
+    Negativo = no nombra NINGUNA fuente.
+
+    No alcanza con mirar `fuente_esperada`: un caso de síntesis usa
+    `fuentes_requeridas` y deja la otra clave ausente. Confundirlos haría que un
+    caso de síntesis tuviera que esperar el mensaje de "no puedo ayudarte".
+    """
+    return not caso.get("fuente_esperada") and not caso.get("fuentes_requeridas")
 
 
 def test_toda_fuente_esperada_existe_en_docs_dir():
@@ -50,7 +63,7 @@ def test_toda_fuente_esperada_existe_en_docs_dir():
 
 def test_hay_al_menos_un_caso_negativo():
     """Sin caso negativo no se mide lo más importante: que el bot sepa decir que no."""
-    assert any(c.get("fuente_esperada") is None for c in cargar_casos())
+    assert any(_es_negativo(c) for c in cargar_casos())
 
 
 def test_los_casos_negativos_esperan_el_mensaje_canonico():
@@ -58,9 +71,39 @@ def test_los_casos_negativos_esperan_el_mensaje_canonico():
 
     Si no, la métrica de similitud castiga una respuesta correcta solo porque el
     mensaje de fallback cambió de redacción."""
-    negativos = [c for c in cargar_casos() if c.get("fuente_esperada") is None]
-    for caso in negativos:
-        assert caso["respuesta_esperada"].strip() == MENSAJE_SIN_CONTEXTO
+    for caso in cargar_casos():
+        if _es_negativo(caso):
+            assert caso["respuesta_esperada"].strip() == MENSAJE_SIN_CONTEXTO
+
+
+# ─── Dificultad y casos de síntesis ───────────────────────────────────────────
+
+
+def test_la_dificultad_es_un_valor_conocido():
+    for caso in cargar_casos():
+        assert caso.get("dificultad", "facil") in DIFICULTADES, caso["pregunta"]
+
+
+def test_hay_casos_dificiles():
+    """Un benchmark sin casos difíciles se aprueba siempre y deja de informar."""
+    assert any(c.get("dificultad") == "dificil" for c in cargar_casos())
+
+
+def test_los_casos_de_sintesis_exigen_al_menos_dos_fuentes():
+    """`fuentes_requeridas` con un solo documento no es síntesis: es un caso
+    normal disfrazado, y encima medido con el criterio más estricto."""
+    for caso in cargar_casos():
+        requeridas = caso.get("fuentes_requeridas")
+        if requeridas:
+            assert len(requeridas) >= 2, caso["pregunta"]
+
+
+def test_un_caso_no_mezcla_las_dos_semanticas():
+    """`fuente_esperada` (basta una) y `fuentes_requeridas` (todas) se
+    contradicen. Tener las dos deja el caso ambiguo para quien lo lea."""
+    for caso in cargar_casos():
+        assert not (caso.get("fuente_esperada") and caso.get("fuentes_requeridas")), \
+            caso["pregunta"]
 
 
 def test_todo_caso_tiene_pregunta_y_respuesta_esperada():

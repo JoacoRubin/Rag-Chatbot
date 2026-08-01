@@ -185,6 +185,45 @@ token con `RAG_REQUIRE_AUTH=true`.
 
 ---
 
+## 6.b Deploy sin riesgo: revisión con tag y sin tráfico
+
+Buildear NO es correr. Para validar una imagen contra la infraestructura real sin
+exponer la demo, se despliega una revisión con URL propia y **cero tráfico**:
+
+```bash
+gcloud run deploy rag-api --image=<IMAGEN>:<tag> --region=southamerica-east1 \
+  --no-traffic --tag=onnx
+# queda en https://onnx---rag-api-<hash>-rj.a.run.app, con 0% del tráfico
+
+# recién cuando se comprobó que anda:
+gcloud run services update-traffic rag-api --region=southamerica-east1 \
+  --to-revisions=rag-api-00024-juh=100
+```
+
+Así se midió el A/B de ONNX contra torch: dos revisiones, las dos sin tráfico, las
+dos arrancando en frío, misma región y misma config. **33,24 s contra 15,70 s.**
+
+### 🚨 `--to-latest` NO significa "la revisión que quiero"
+
+Significa **la última CREADA**. Y después de un A/B, la última creada es la
+revisión de PRUEBA, no la buena.
+
+Pasó de verdad en esta migración: con producción ya migrada a ONNX, se corrió
+`--to-latest` creyendo que dejaba el servicio "en estado normal". La última
+revisión creada era la del baseline con la imagen VIEJA, así que el comando
+**devolvió producción a torch en silencio** — salida exitosa, cero advertencias.
+
+```bash
+# Verificar SIEMPRE qué revisión quedó sirviendo, y con qué imagen:
+gcloud run services describe rag-api --region=southamerica-east1 \
+  --format="value(status.traffic[0].revisionName,spec.template.spec.containers[0].image)"
+```
+
+Para volver al modo "servir la última" de forma segura, el orden importa: primero
+desplegar la imagen BUENA (queda como última creada), después borrar la de prueba,
+y recién ahí `--to-latest`. Una revisión no se puede borrar mientras sea la última
+creada (`FAILED_PRECONDITION`), que es justamente lo que fuerza ese orden.
+
 ## 7. Costo: limpieza de Artifact Registry
 
 **Cada `gcloud run deploy --source .` deja una imagen nueva en Artifact Registry, y

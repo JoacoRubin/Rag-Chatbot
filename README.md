@@ -215,10 +215,15 @@ Un número sin sus límites es marketing. Estos están medidos, no supuestos:
   este cambio es SILENCIOSO — un encoder que devuelve vectores parecidos-pero-no-iguales no
   rompe nada, solo cambia qué chunk queda primero. El golden set no servía de gate: está
   saturado en 1.0, así que no puede detectar una regresión chica.
-  **Lo que todavía NO está verificado**: el efecto en el cold start REAL de Cloud Run. Los
-  números de arriba son locales; el arranque de ~35 s en producción incluye además Python,
-  chromadb, FastAPI y el índice BM25. La imagen debería bajar de ~880 MB a ~460 MB al quedar
-  torch fuera de la etapa final, pero eso es una estimación hasta que se buildee.
+  **Medido después en Cloud Run**, con un A/B de dos revisiones sin tráfico arrancando en
+  frío en la misma región: **33,24 s → 15,70 s**. El tiempo en caliente no se movió, y tenía
+  que ser así — el cache de respuestas corta antes de llegar al encoder.
+  La imagen bajó de **898,7 MB a 583,5 MB** (−35%), no a los ~460 MB estimados: el ONNX
+  comprime mucho peor que los pesos de HuggingFace (11% contra 55%, mismos pesos y mismo
+  fp32), así que la capa del modelo pesa 417,8 MB en vez de los 210 MB que ocupaba antes. Lo
+  que sí desapareció entero es torch. Quedan 15,7 s que ya no son suyos: Python, chromadb,
+  FastAPI, el índice BM25 y la llamada al LLM — piedras más chicas, y habría que perfilarlas
+  antes de tocar nada.
 
 ## Qué demuestra
 

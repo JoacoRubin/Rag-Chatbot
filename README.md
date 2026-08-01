@@ -153,7 +153,7 @@ api/       main.py — FastAPI: POST /ask, /ask/stream, GET /health
 api/static index.html — chat web servido desde la misma API (sin CORS)
 scripts/   run_ingest · query · ask                    (entry points de CLI)
 eval/      golden set · métricas · LLM-as-judge · catálogo congelado
-tests/     290 tests (pytest) — incluye integración HTTP y el JS del front
+tests/     294 tests (pytest) — incluye integración HTTP y el JS del front
 ```
 
 Los tests del frontend corren el `<script>` de `index.html` con un DOM mínimo desde node,

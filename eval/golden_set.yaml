@@ -385,3 +385,99 @@ casos:
   - pregunta: "¿Me recomendás algún restaurante para comer cerca del showroom de San Cristóbal?"
     origen: ninguno
     respuesta_esperada: "Con eso no te puedo ayudar, pero sí con envíos, garantía, pagos, cuidado de los muebles y el catálogo. ¿Querés que veamos algo de eso?"
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # RONDA 2 — casos para sacar al benchmark de la SATURACIÓN
+  #
+  # Se agregan porque el golden set llegó a 30/30 en el juez, y un benchmark que
+  # se aprueba entero dejó de informar: no puede decir si la próxima mejora
+  # mejoró algo. Estos cinco atacan debilidades que los 30 anteriores NO cubrían.
+  #
+  # Regla que se respetó al escribirlos: cada respuesta esperada tiene que ser
+  # DEFENSIBLE Y ÚNICA contra el corpus. Un caso cuya respuesta depende de cómo
+  # lo interprete quien lo escribió no endurece el benchmark: lo ensucia, porque
+  # después no se sabe si falló el sistema o si la referencia era discutible.
+  # Por eso quedó AFUERA un candidato tentador ("encargué un mueble a medida y
+  # todavía no arrancó la producción, ¿puedo arrepentirme?"): el corpus no dice
+  # qué pasa con un a-medida sin entregar, y la respuesta habría sido mi opinión.
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # 1. PRECISIÓN vs AFIRMACIÓN GENERAL, entre dos documentos.
+  # El doc 01 dice liso y llano que los muebles a medida "no admiten cambio ni
+  # devolución". El doc 04 lo matiza: quedan fuera del derecho de arrepentimiento
+  # "una vez iniciada la producción". Las dos frases conviven en el corpus y la
+  # correcta es la que tiene el matiz. Un retrieval que trae la general y no la
+  # precisa responde con seguridad y responde MAL.
+  - pregunta: "¿Desde qué momento un mueble a medida queda fuera del derecho de arrepentimiento?"
+    dificultad: dificil
+    fuente_esperada: "04-pagos-cambios-devoluciones.txt"
+    seccion_esperada: ["3. DEVOLUCIONES Y BOTÓN DE ARREPENTIMIENTO"]
+    dato_esperado: ["una vez iniciada la producción"]
+    respuesta_esperada: >-
+      Queda fuera una vez iniciada la producción, por tratarse de un producto
+      personalizado.
+
+  # 2. MULTI-HOP DE TRES DATOS en dos documentos distintos.
+  # Exige la seña y el plazo (doc 01/05) MÁS la condición de armado del interior
+  # (doc 02). Los 30 anteriores tenían multi-hop de dos datos; este suma un tercero
+  # y lo reparte entre documentos. `dato_esperado` con los tres hechos es acá la
+  # métrica que manda: el hit de archivo se aprueba con traer uno solo.
+  - pregunta: "Encargué un mueble a medida y vivo en Córdoba. ¿Cuánto adelanto, cuánto tarda y me lo entregan armado?"
+    dificultad: dificil
+    fuente_esperada: ["01-sobre-hermanos-jota.txt", "02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    dato_esperado: ["seña del 50%", "45 días hábiles", "semi-armado"]
+    respuesta_esperada: >-
+      Se pide una seña del 50% para iniciar la producción, que demora entre 30 y
+      45 días hábiles. Al interior los muebles viajan desarmados o semi-armados,
+      con instrucciones y tornillería incluidas; el armado profesional se consulta
+      según la localidad.
+
+  # 3. PREMISA FALSA SOBRE EL CATÁLOGO + condicional numérico encadenado.
+  # El precio que afirma la pregunta es el de OTRO producto del catálogo (la
+  # Butaca Mendoza, $95.000). La Mesa Comedor Pampa sale $285.000. Corregir el
+  # precio no alcanza: hay que usar el precio REAL para resolver el umbral de
+  # envío, porque con el precio falso la respuesta del envío también sale al
+  # revés. Un error arrastrado que se ve recién en la segunda mitad.
+  - pregunta: "Quiero llevarme la Mesa Comedor Pampa que está $95.000. ¿Cuánto pago de envío a CABA?"
+    dificultad: dificil
+    fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["2. COSTOS DE ENVÍO", "ENVÍOS"]
+    dato_esperado: ["150.000"]
+    respuesta_esperada: >-
+      La Mesa Comedor Pampa cuesta $285.000, no $95.000. Como supera los $150.000,
+      el envío a CABA es sin cargo.
+
+  # 4. MULTI-TURNO DE TRES TURNOS CON CAMBIO DE TEMA Y VUELTA ATRÁS.
+  # Los multi-turno anteriores son de UN turno previo y sin desvío. Acá el tema
+  # cambia en el turno 3 (envíos) y la pregunta vuelve al turno 2 (garantía de
+  # tapicería). Si la contextualización de la consulta se queda con lo ÚLTIMO que
+  # se habló en vez de lo que la pregunta señala, busca envíos y falla.
+  - pregunta: "Volvamos a la garantía: ese año de la tapicería, ¿se cuenta desde la compra o desde la entrega?"
+    dificultad: dificil
+    fuente_esperada: ["03-garantia-y-cuidado.txt", "05-preguntas-frecuentes.txt"]
+    seccion_esperada: ["1. COBERTURA DE LA GARANTÍA", "GARANTÍA Y CUIDADO"]
+    dato_esperado: ["desde la fecha de entrega"]
+    historial:
+      - pregunta: "¿Cuánta garantía tiene la estructura de madera?"
+        respuesta: "La estructura de madera maciza tiene 5 años de garantía."
+      - pregunta: "¿Y para la tapicería?"
+        respuesta: "La tapicería, los herrajes y los mecanismos tienen 1 año."
+      - pregunta: "Cambiando de tema, ¿cuánto tardan en entregar en CABA?"
+        respuesta: "En CABA la entrega es de 48 a 72 horas hábiles desde la confirmación del pago."
+    respuesta_esperada: >-
+      Desde la fecha de entrega.
+
+  # 5. EL TEMA ESTÁ, EL DATO NO. Distinto de un negativo: acá el retrieval SÍ trae
+  # la sección correcta, y justamente por eso es peligroso. El doc 02 habla del
+  # armado profesional en el interior pero NO publica su precio: dice consultar
+  # disponibilidad. Con contexto relevante en la mano, la tentación de completar
+  # con un número es máxima. Mide que sepa decir "eso no está" TENIENDO la sección
+  # delante — que es un no mucho más difícil que el de una pregunta ajena.
+  - pregunta: "¿Cuánto cuesta el armado profesional si vivo en el interior?"
+    dificultad: dificil
+    fuente_esperada: "02-envios-y-entregas.txt"
+    seccion_esperada: ["3. ARMADO E INSTALACIÓN"]
+    dato_esperado: ["consultá disponibilidad"]
+    respuesta_esperada: >-
+      El precio no figura: en el interior el armado profesional se consulta según
+      la localidad.

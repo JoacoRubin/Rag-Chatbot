@@ -221,9 +221,57 @@ Un número sin sus límites es marketing. Estos están medidos, no supuestos:
   La imagen bajó de **898,7 MB a 583,5 MB** (−35%), no a los ~460 MB estimados: el ONNX
   comprime mucho peor que los pesos de HuggingFace (11% contra 55%, mismos pesos y mismo
   fp32), así que la capa del modelo pesa 417,8 MB en vez de los 210 MB que ocupaba antes. Lo
-  que sí desapareció entero es torch. Quedan 15,7 s que ya no son suyos: Python, chromadb,
-  FastAPI, el índice BM25 y la llamada al LLM — piedras más chicas, y habría que perfilarlas
-  antes de tocar nada.
+  que sí desapareció entero es torch.
+- **El cold start que quedaba era I/O, y el keepalive mantenía viva una instancia VACÍA.**
+  Perfilar los 15,7 s restantes exigió instrumentar el arranque, porque desde afuera no se
+  puede atribuir: las piezas suman ~1,9 s en local y tardaban ~9,9 s en Cloud Run. Los logs
+  por etapa lo cerraron:
+
+  ```
+  warmup: modelo ONNX listo      (11274 ms)   ← el 90%
+  warmup: coleccion Chroma listo   (651 ms)
+  warmup: catalogo listo           (446 ms)
+  warmup: cliente Gemini listo     (152 ms)
+  warmup: indice BM25 listo          (1 ms)
+  ```
+
+  El mismo modelo carga en **1.511 ms en local y 11.274 ms en Cloud Run** (7,5×). **No es
+  CPU: es I/O** — leer 465 MB desde el filesystem del contenedor en frío, donde la capa hay
+  que traerla y descomprimirla. Todo lo demás junto: 1,25 s.
+  El agravante era el keepalive. Cloud Scheduler pega a `/health` cada 10 minutos para que
+  la instancia no escale a cero, y lo lograba: la instancia quedaba viva **y vacía**, porque
+  `/health` responde en **3 ms** sin tocar ninguna de esas piezas —todas están detrás de
+  `lru_cache`—. Se pagaba por mantener despierto a alguien que seguía durmiendo, y cada
+  reciclado de contenedor hacía que el siguiente visitante real pagara los 10,7 s completos.
+  Precalentar en el arranque (`api/main.py::precalentar`) dejó el primer `POST /ask` en
+  **~1,0 s**. El costo honesto: quien llegue justo durante el arranque espera ~18 s en vez
+  de ~15,7 s. Conviene igual porque con el keepalive ese caso casi no ocurre, mientras que
+  el otro ocurría en cada reciclado. Y el warmup **no puede tumbar el arranque**: cada etapa
+  va en su propio `try` y un fallo vuelve al comportamiento perezoso — uno que propaga la
+  excepción cambia una degradación de latencia por una caída total.
+- **Cuantizar el modelo a int8 se evaluó y se DESCARTÓ, con números.** Con el modelo pesando
+  el 90 % del arranque, achicarlo 4× era la mejora obvia. Se midió antes de creerle:
+
+  | Variante | Tamaño | Coseno vs fp32 | top-1 igual | top-5 mismo conjunto |
+  |---|---|---|---|---|
+  | int8 plano | 112,7 MB | 0,98471 | 28/35 | 20/35 |
+  | per-channel | 112,9 MB | 0,99379 | 31/35 | 23/35 |
+  | uint8 + per-channel | 112,9 MB | 0,99383 | **33/35** | **25/35** |
+
+  El gate tuvo que cambiar, y ese es el punto transferible: el test de paridad que protegió
+  la migración a ONNX (coseno ≥ 0,9999) **no aplica acá**, porque int8 cambia los vectores a
+  propósito. La pregunta correcta deja de ser *"¿son los mismos números?"* y pasa a ser
+  *"¿sale el mismo ranking?"*. Ni la mejor variante lo logra: le cambia el conjunto
+  recuperado a **10 de 35** preguntas.
+  Lo más instructivo fue el eval. Ingestando con int8 en una colección aparte:
+  `retrieval_hit_rate` **1.0** y `seccion_hit_rate` **1.0** —las dos habrían aprobado el
+  cambio— y **`dato_hit_rate` cayó a 0.941**: un hecho dejó de llegar al contexto. Es
+  exactamente el fallo que motivó crear esa métrica, atrapado por segunda vez por la única
+  métrica capaz de verlo.
+  Y del otro lado de la balanza: el beneficio real era **USD 0,008 por mes** —la imagen
+  entraba en el free tier— más un arranque de contenedor más corto que **el precalentado ya
+  había sacado del camino del usuario**. Cambiar una regresión medida por ocho milésimas de
+  dólar es optimizar la métrica equivocada. Queda descartado, no pendiente.
 
 ## Qué demuestra
 

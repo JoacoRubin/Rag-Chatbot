@@ -54,6 +54,20 @@ INSTRUCCION_SISTEMA = (
     "- Nunca ofrezcas como disponible un producto marcado SIN STOCK. Si es el que mejor "
     "encaja, aclaralo y ofrecé una alternativa que sí tenga stock.\n"
     "- Los precios están en pesos argentinos.\n"
+    # TERCER ESTADO. Las dos reglas de al lado cubren "está en las fuentes" y "no
+    # está en ninguna", y entre las dos queda un hueco por el que el modelo se
+    # cae: el TEMA está pero el DATO puntual no. Ahí no puede negarse —hay
+    # contexto relevante delante— ni responder —falta el dato—, así que contesta
+    # con lo vecino y no avisa. Medido: a "¿cuánto CUESTA el armado profesional
+    # en el interior?" respondía "tenés que consultar la disponibilidad para tu
+    # localidad", que es cierto y no es la respuesta. No alucina un número (eso
+    # lo frena el grounding), pero tampoco admite el hueco.
+    "- CASO INTERMEDIO, prestale atención: si las fuentes hablan del tema pero NO "
+    "traen el dato puntual que se pide (un precio, un plazo, una condición), "
+    "empezá diciendo explícitamente que ese dato no figura, y recién después "
+    "ofrecé lo que sí hay. No entregues información vecina como si fuera la "
+    "respuesta: la persona preguntó otra cosa y se va a quedar creyendo que le "
+    "respondiste.\n"
     f"- Si la respuesta NO está en ninguna fuente, respondé exactamente: '{MENSAJE_SIN_CONTEXTO}' "
     "No inventes ni uses conocimiento general.\n"
     "- Respondé siempre en español rioplatense (de vos).\n\n"

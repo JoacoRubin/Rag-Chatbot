@@ -33,7 +33,7 @@ def cliente(monkeypatch):
 @pytest.fixture
 def sin_llm(monkeypatch):
     """Reemplaza la generación: los tests son del transporte, no del modelo."""
-    monkeypatch.setattr(main.generation, "answer", lambda p: {
+    monkeypatch.setattr(main.generation, "answer", lambda p, historial=None: {
         "answer": "El envío a CABA sale $8.000.",
         "sources": [{"fuente": "02-envios.txt", "chunk": 0, "texto": "t",
                      "seccion": "2. COSTOS DE ENVÍO", "distancia": 0.2, "similitud": 0.8}],

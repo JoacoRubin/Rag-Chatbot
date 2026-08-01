@@ -236,7 +236,11 @@ def ask(payload: Pregunta, _acceso: bool = Depends(controlar_acceso)) -> dict:
     if not pregunta:
         raise HTTPException(status_code=400, detail="La pregunta no puede estar vacía.")
     try:
-        return generation.answer(pregunta)
+        # El historial se REENVÍA. Antes se descartaba acá en silencio: el modelo
+        # `Pregunta` lo declaraba y lo validaba, Swagger lo publicaba, el cliente
+        # lo mandaba y `/ask` lo tiraba. Un endpoint que acepta un campo y no lo
+        # usa miente en su contrato, y encima sin dejar rastro para el que integra.
+        return generation.answer(pregunta, [t.model_dump() for t in payload.historial])
     except Exception as e:
         # El texto de la excepción NO sale al cliente. Los SDKs meten en sus
         # errores URLs internas, IDs de proyecto y fragmentos de la request; eso

@@ -177,16 +177,23 @@ def _huella_corpus() -> str:
 
 
 def _clave_cache(pregunta: str, n_resultados: int, huella_catalogo: str = "-",
-                 huella_corpus: str = "-") -> str:
+                 huella_corpus: str = "-", huella_historial: str = "-") -> str:
     """
     Clave normalizada: distinto formato de la MISMA pregunta pega igual.
 
     Nombra TODO aquello de lo que depende la respuesta: la pregunta, cuántos
     chunks se recuperan, el catálogo (por su huella, así un cambio de precio
-    invalida solo) y el corpus indexado. Si faltara el corpus, una re-ingesta
-    dejaría el cache sirviendo respuestas de documentos que ya no existen.
+    invalida solo), el corpus indexado y el HILO de la conversación. Si faltara
+    el corpus, una re-ingesta dejaría el cache sirviendo respuestas de documentos
+    que ya no existen; si faltara el historial, "¿y para la tapicería?" sería una
+    sola entrada para todas las conversaciones del mundo, y la segunda persona
+    que la haga se lleva la respuesta que era de la primera.
+
+    La regla es la misma en los dos casos: si algo cambia la respuesta, va en la
+    clave. Un cache que no nombra una de sus dependencias no acelera, miente.
     """
-    return f"{n_resultados}:{huella_catalogo}:{huella_corpus}:{pregunta.strip().lower()}"
+    return (f"{n_resultados}:{huella_catalogo}:{huella_corpus}:"
+            f"{huella_historial}:{pregunta.strip().lower()}")
 
 
 def _guardar_en_cache(clave: str, respuesta: dict) -> None:
@@ -332,22 +339,40 @@ def _fuentes(chunks: list[dict]) -> list[dict]:
     ]
 
 
-def answer(pregunta: str, n_resultados: int = config.RETRIEVAL_N_RESULTS) -> dict:
+def answer(pregunta: str, historial: list[dict] | None = None,
+           n_resultados: int = config.RETRIEVAL_N_RESULTS) -> dict:
     """
     Responde `pregunta` usando SOLO documentos + catálogo.
 
     Devuelve: {"answer", "sources", "suggestions", "productos"}.
+
+    Acepta `historial` (turnos previos) por la misma razón que `answer_stream`, y
+    lo trata IGUAL: la búsqueda usa la consulta contextualizada y el prompt lleva
+    el hilo como transcripción. Antes esto vivía solo en el camino de streaming, y
+    el modelo Pydantic de la API declaraba `historial` para los dos endpoints: el
+    que llegaba a `/ask` pasaba la validación y se descartaba en silencio. Que el
+    TRANSPORTE (streaming o no) decidiera si el bot entiende una repregunta era un
+    acoplamiento indefendible, y encima invisible desde afuera.
     """
     productos = catalog.fetch()
     catalogo_txt = catalog.formatear(productos)
 
     # Cache: si ya respondimos esta pregunta CON ESTE catálogo Y ESTE corpus, no
     # tocamos Gemini. Ver `_clave_cache` para por qué entran las dos huellas.
-    clave = _clave_cache(pregunta, n_resultados, _huella(catalogo_txt), _huella_corpus())
+    #
+    # El HISTORIAL entra en la clave, y no es un detalle: "¿y para la tapicería?"
+    # significa cosas distintas según lo que se venía hablando. Sin él, dos
+    # conversaciones que hacen la misma repregunta comparten entrada y la segunda
+    # se lleva la respuesta de la primera. Ahí el cache deja de ser una
+    # optimización y pasa a ser un bug de correctitud servido rápido.
+    clave = _clave_cache(pregunta, n_resultados, _huella(catalogo_txt),
+                         _huella_corpus(), _huella(_render_historial(historial)))
     if clave in _cache_respuestas:
         return _cache_respuestas[clave]
 
-    chunks = retrieval.search(pregunta, n_resultados)
+    # La BÚSQUEDA usa la consulta contextualizada; el prompt sigue llevando la
+    # pregunta tal cual la escribió la persona. Mismo criterio que answer_stream.
+    chunks = retrieval.search(_query_para_retrieval(pregunta, historial), n_resultados)
 
     # Corte por relevancia: si ningún documento supera el umbral Y tampoco hay
     # catálogo, la pregunta está fuera de alcance → respondemos sin llamar a Gemini.
@@ -361,7 +386,8 @@ def answer(pregunta: str, n_resultados: int = config.RETRIEVAL_N_RESULTS) -> dic
 
     respuesta = _cliente().models.generate_content(
         model=config.GEMINI_MODEL,
-        contents=_armar_prompt(pregunta, chunks, catalogo_txt),
+        contents=_armar_prompt(pregunta, chunks, catalogo_txt,
+                               _render_historial(historial)),
         config=types.GenerateContentConfig(
             system_instruction=INSTRUCCION_SISTEMA,
             temperature=config.GEMINI_TEMPERATURE,

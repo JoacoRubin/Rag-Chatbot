@@ -50,7 +50,27 @@ COLLECTION_NAME = os.getenv("COLLECTION_NAME", "hermanos-jota")
 # ─── Embeddings ───────────────────────────────────────────────────────────────
 # Multilingüe (español incluido), 384 dims, corre en CPU. DEBE ser el mismo
 # modelo en la ingesta y en el retrieval, o los vectores no serían comparables.
+#
+# OJO: es multilingüe y eso NO es negociable — el corpus está en español. La
+# familia "MiniLM" tiene varios modelos y el más conocido, `all-MiniLM-L6-v2`
+# (el que trae chromadb por defecto en su embedding function ONNX), es SOLO
+# INGLÉS. Son nombres parecidos y modelos incomparables: 6 capas contra 12,
+# vocabulario de 30k contra 250k. Cambiar a ese no bajaría el arranque, destruiría
+# el retrieval.
 EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
+
+# Tope de tokens del modelo. Los textos más largos se truncan acá.
+#
+# Vive en la config y no dentro del encoder porque el ONNX exportado NO lo
+# incluye: es una decisión del pipeline de sentence-transformers, no del grafo.
+# Si el encoder trunca en otro punto, los textos largos dan vectores distintos y
+# los cortos siguen coincidiendo — o sea que el bug pasa los tests fáciles.
+EMBEDDING_MAX_SEQ = 128
+
+# Carpeta del modelo exportado a ONNX. El runtime usa ESTO, no
+# sentence-transformers: importar torch costaba 1,49 s y cargar el modelo 5,56 s,
+# contra 0,08 s del encode. Se genera con `python scripts/export_onnx.py`.
+ONNX_MODEL_DIR = Path(os.getenv("ONNX_MODEL_DIR", "./models/onnx")).resolve()
 
 # ─── Chunking ─────────────────────────────────────────────────────────────────
 CHUNK_SIZE_WORDS = 80

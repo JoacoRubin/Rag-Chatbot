@@ -8,7 +8,14 @@ version = "0.1.0"
 description = "RAG pipeline sobre documentos propios (portfolio Data + AI Engineering)."
 requires-python = ">=3.11"
 dependencies = [
-    "sentence-transformers==5.6.0",  # embeddings locales (trae torch)
+    # Embeddings locales sobre ONNX Runtime. Antes era `sentence-transformers`,
+    # que arrastra torch: 1,49 s de import + 5,56 s de carga, contra 0,08 s del
+    # encode. El modelo no era lento, era lento de ARRANCAR — y eso lo paga el
+    # primer visitante tras el escalado a cero. Medido: 10,97 s → 1,50 s.
+    # Ambas ya venían instaladas como transitivas de chromadb; ahora que el
+    # código las importa directo, se declaran.
+    "onnxruntime>=1.20",             # motor de inferencia (ver rag/embeddings.py)
+    "tokenizers>=0.20",              # tokenizer del modelo, sin pasar por transformers
     "chromadb==1.5.9",               # base vectorial local
     "rank-bm25>=0.2.2",              # búsqueda léxica (BM25) para el hybrid search
     "pypdf==6.14.2",                 # lectura de PDF
@@ -21,9 +28,19 @@ dependencies = [
 
 # Dependencias opcionales (no van al deploy por defecto).
 #   dev            -> tests:            pip install -e ".[dev]"
+#   export         -> generar el ONNX:  pip install -e ".[export]"
 #   rate-firestore -> rate limiting distribuido (Tier 3.7), solo si RATE_LIMIT_BACKEND=firestore
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+# `sentence-transformers` sigue acá y NO en las deps de runtime: es el ORÁCULO de
+# `tests/test_embeddings_onnx.py`, que compara vector contra vector el encoder ONNX
+# con el original. Sacarlo del todo dejaría la migración sin forma de verificarse.
+dev = ["pytest>=8", "sentence-transformers==5.6.0"]
+
+# Solo para `scripts/export_onnx.py`, que corre en la etapa `builder` del
+# Dockerfile. torch entra ACÁ —y no en las deps— justamente para que no viaje a la
+# imagen final: son 418 MB comprimidos que el runtime no necesita.
+export = ["torch", "transformers>=5", "onnx>=1.16"]
+
 rate-firestore = ["google-cloud-firestore>=2.16"]
 
 # Paquetes importables del proyecto. `scripts/` NO es paquete: son entry points

@@ -321,13 +321,13 @@ def main() -> None:
 
     print(f"\nSe generaron {len(chunks)} chunks a partir de {len(documentos)} documento(s).")
 
-    print(f"Cargando modelo de embeddings '{config.EMBEDDING_MODEL}'...")
-    from sentence_transformers import SentenceTransformer
+    print(f"Cargando modelo de embeddings '{config.EMBEDDING_MODEL}' (ONNX)...")
+    from . import embeddings as encoder
 
-    modelo = SentenceTransformer(config.EMBEDDING_MODEL)
-
+    # `vectores`, no `embeddings`: el módulo se llama así y la variable lo taparía
+    # justo en el archivo que lo usa.
     print("Generando embeddings...")
-    embeddings = modelo.encode(chunks, show_progress_bar=True).tolist()
+    vectores = encoder.encode(chunks).tolist()
 
     import chromadb
 
@@ -343,7 +343,7 @@ def main() -> None:
 
     coleccion = client.create_collection(config.COLLECTION_NAME)
     ids = [f"{m['fuente']}::{m['chunk']}" for m in metadatas]
-    coleccion.add(ids=ids, documents=chunks, embeddings=embeddings, metadatas=metadatas)
+    coleccion.add(ids=ids, documents=chunks, embeddings=vectores, metadatas=metadatas)
 
     print(f"\n[OK] Ingesta completa. La colección '{config.COLLECTION_NAME}' "
           f"tiene {coleccion.count()} chunks.")

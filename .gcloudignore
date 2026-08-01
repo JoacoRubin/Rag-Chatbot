@@ -22,7 +22,8 @@ build/
 dist/
 .pytest_cache/
 
-# Cache local del modelo de embeddings (la imagen lo hornea aparte)
+# Modelo de embeddings exportado a ONNX (~465 MB). NO sube a Cloud Build: lo
+# genera la etapa `builder` del Dockerfile con `scripts/export_onnx.py`.
 .hf_cache/
 .cache/
 models/

@@ -22,15 +22,18 @@ from functools import lru_cache
 import chromadb
 import numpy as np
 from rank_bm25 import BM25Okapi
-from sentence_transformers import SentenceTransformer
 
-from . import config
+from . import config, embeddings
 
 
 @lru_cache(maxsize=1)
-def _modelo() -> SentenceTransformer:
-    """Carga el modelo de embeddings una sola vez."""
-    return SentenceTransformer(config.EMBEDDING_MODEL)
+def _modelo():
+    """
+    El encoder de embeddings. Se conserva el nombre y la interfaz `.encode()`
+    porque `eval/run_eval.py` lo usa para medir similitud entre respuestas: el
+    motor cambió de sentence-transformers a ONNX, el contrato no.
+    """
+    return embeddings
 
 
 @lru_cache(maxsize=1)

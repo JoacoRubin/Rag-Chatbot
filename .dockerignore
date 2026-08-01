@@ -23,7 +23,9 @@ dist/
 # base se genera afuera leyendo de Cloud Storage y se empaqueta ya construida.
 # Por eso acá NO se ignora.
 
-# Cache local del modelo de embeddings (la imagen lo hornea en su propio HF_HOME)
+# Modelo de embeddings exportado a ONNX (~465 MB). NO sube: lo genera la etapa
+# `builder` del Dockerfile con `scripts/export_onnx.py`. Mandarlo en el contexto
+# de build sería subir medio giga para después pisarlo.
 .hf_cache/
 .cache/
 models/

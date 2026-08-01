@@ -24,9 +24,8 @@ API de productos ─────────────────────
 ```
 
 - **Ingesta desacoplada** — lee documentos desde **Cloud Storage** (o la carpeta local de
-  `DOCS_DIR`), los divide en chunks respetando líneas, genera embeddings con
-  `sentence-transformers` y los persiste en **Chroma**. El pipeline de datos corre separado
-  del deploy.
+  `DOCS_DIR`), los divide en chunks respetando líneas, genera embeddings con **ONNX
+  Runtime** y los persiste en **Chroma**. El pipeline de datos corre separado del deploy.
 - **Retrieval híbrido** — combina similitud semántica (embeddings) con BM25 (palabras
   exactas) vía *Reciprocal Rank Fusion*, y reordena con **MMR** para que una pregunta de
   varios temas traiga contexto de cada uno, no cinco fragmentos del dominante.
@@ -44,11 +43,11 @@ API de productos ─────────────────────
 
 | Capa         | Tecnología                                              |
 |--------------|---------------------------------------------------------|
-| Embeddings   | `sentence-transformers` (multilingüe, local, gratis)    |
+| Embeddings   | ONNX Runtime — MiniLM multilingüe, local, gratis        |
 | Vector store | `chromadb`                                              |
 | API          | `fastapi` + `uvicorn`                                    |
 | LLM          | Google Gemini (`gemini-flash-lite-latest`, tier gratis) |
-| Contenedor   | Docker (torch CPU-only)                                  |
+| Contenedor   | Docker multi-etapa (torch solo en el build)              |
 | Cloud        | GCP — Cloud Storage · Cloud Run · Cloud Build · Secret Manager |
 
 ## Evaluación
@@ -154,7 +153,7 @@ api/       main.py — FastAPI: POST /ask, /ask/stream, GET /health
 api/static index.html — chat web servido desde la misma API (sin CORS)
 scripts/   run_ingest · query · ask                    (entry points de CLI)
 eval/      golden set · métricas · LLM-as-judge · catálogo congelado
-tests/     279 tests (pytest) — incluye integración HTTP y el JS del front
+tests/     290 tests (pytest) — incluye integración HTTP y el JS del front
 ```
 
 Los tests del frontend corren el `<script>` de `index.html` con un DOM mínimo desde node,
@@ -204,6 +203,22 @@ Un número sin sus límites es marketing. Estos están medidos, no supuestos:
 - **El corpus es chico y limpio** (5 documentos, sin contradicciones). Sobre eso el sistema
   da ~100% y el benchmark deja de informar: lo que falta no son más preguntas, es un corpus
   más sucio.
+- **El cold start era un problema de arranque, no de inferencia — y se midió antes de
+  tocar nada.** El desglose en caliente daba **10,97 s** para dejar el encoder listo:
+  1,49 s de `import torch`, 3,84 s de `import sentence_transformers` y 5,56 s de cargar el
+  modelo, contra **0,08 s** del encode en sí. El modelo nunca fue lento: era lento de
+  ARRANCAR. Migrar el runtime a **ONNX Runtime** (mismo modelo, mismos pesos, fp32) lo dejó
+  en **1,50 s** — 7,3× — y el encode caliente en 0,007 s.
+  Lo que hizo segura la migración no fue el eval, fue un **test de paridad numérica**
+  (`tests/test_embeddings_onnx.py`): compara vector contra vector el encoder nuevo con
+  `sentence-transformers` sobre el corpus real y exige coseno ≥ 0,9999. Hacía falta porque
+  este cambio es SILENCIOSO — un encoder que devuelve vectores parecidos-pero-no-iguales no
+  rompe nada, solo cambia qué chunk queda primero. El golden set no servía de gate: está
+  saturado en 1.0, así que no puede detectar una regresión chica.
+  **Lo que todavía NO está verificado**: el efecto en el cold start REAL de Cloud Run. Los
+  números de arriba son locales; el arranque de ~35 s en producción incluye además Python,
+  chromadb, FastAPI y el índice BM25. La imagen debería bajar de ~880 MB a ~460 MB al quedar
+  torch fuera de la etapa final, pero eso es una estimación hasta que se buildee.
 
 ## Qué demuestra
 

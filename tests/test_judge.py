@@ -103,3 +103,32 @@ def test_veredicto_en_minusculas_se_normaliza():
 
 def test_los_tres_veredictos_tienen_puntaje():
     assert PUNTAJES == {"CORRECTA": 1.0, "PARCIAL": 0.5, "INCORRECTA": 0.0}
+
+
+# ─── La consigna tiene que ser DECIDIBLE con lo que el juez ve ────────────────
+# El juez recibe pregunta + esperada + obtenida. NUNCA los documentos fuente. Una
+# regla que le pida evaluar si un dato extra es "verificable" le exige información
+# que no tiene, y ahí el veredicto se vuelve una moneda: medido, 3 casos flipeaban
+# entre corridas y los 3 eran por información adicional correcta.
+#
+# Estos tests no miden la calidad del juez (eso necesita cuota). Blindan la
+# DECISIÓN: que la regla siga escrita en términos de lo que el juez puede ver.
+
+
+def test_la_consigna_dice_que_el_agregado_no_penaliza():
+    instruccion = judge.INSTRUCCION_JUEZ.lower()
+    assert "no baja el veredicto" in instruccion
+    assert "contradice" in instruccion
+
+
+def test_la_consigna_no_le_pide_juzgar_lo_que_no_puede_ver():
+    """La regla vieja pedía detectar lo 'no verificable' sin darle las fuentes.
+    Si vuelve a aparecer esa exigencia, el ruido vuelve con ella."""
+    instruccion = judge.INSTRUCCION_JUEZ.lower()
+    assert "no evalúes si ese dato extra es verificable" in instruccion
+
+
+def test_la_omision_sigue_penalizando():
+    """Aflojar con el agregado no puede volverse aflojar con todo: si omitir
+    dejara de bajar el veredicto, PARCIAL no distinguiría nada."""
+    assert "omisión penaliza" in judge.INSTRUCCION_JUEZ.lower()

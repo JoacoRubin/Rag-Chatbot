@@ -64,16 +64,27 @@ que lo corre contra el sistema real.
 | Multi-turno (4) | Referencia elíptica, contexto arrastrado y un caso con el **historial falsificado** por el cliente |
 | Negativos (2) | Que el bot sepa decir que no |
 
-Cuatro métricas, cada una tapando el punto ciego de la anterior:
+Cinco métricas, cada una tapando el punto ciego de la anterior:
 
 - **`retrieval_hit_rate`** — ¿vino el documento correcto? Los casos negativos salen `n/a`,
   no `MISS`: el retrieval siempre devuelve K chunks, así que nunca podrían acertar y
   contarlos hundía el promedio con un fracaso imposible de evitar.
 - **`seccion_hit_rate`** — ¿vino la **sección** correcta? El hit de archivo esconde el caso
   de traer el documento bueno y el fragmento equivocado, que responde mal igual.
+- **`dato_hit_rate`** — ¿vino el **hecho** que la pregunta pide? Las dos métricas de arriba
+  dieron **1.0 sobre un retrieval que había fallado**: los archivos y las secciones
+  esperadas llegaron, y el dato no estaba en ninguno de los 5 chunks. El LLM respondió que
+  las fuentes no lo detallaban —era la verdad— y el juez lo reprobó. Medir el archivo no es
+  medir la información.
 - **similitud coseno** — señal barata contra la respuesta esperada.
 - **LLM-as-judge** — el desempate. El coseno aprueba *"la garantía es de 1 año"* contra
   *"la garantía es de 5 años"*, porque mide parecido de texto y no si es cierto.
+
+Y una métrica sobre el **instrumento**, no sobre el sistema: **`volatilidad`** cuenta cuántos
+casos cambian de veredicto entre dos pasadas idénticas. El rango del promedio no alcanza —
+dos flips en direcciones opuestas se cancelan y el promedio queda clavado mientras el
+benchmark tiembla. Medido acá: rango del juez 0.05, que se lee sólido, con 3 de 30 casos
+flipeando.
 
 ```bash
 python eval/run_eval.py --solo-retrieval        # sin LLM: CERO cuota, segundos
@@ -86,6 +97,15 @@ le pega a la API. Eso permite iterar chunking, umbral, MMR o hybrid sin límite 
 `--solo-retrieval`, con la cuota diaria agotada, como se encontró que **MMR descartaba el
 mejor candidato del hybrid search**: el chunk salía 1.º en BM25 y 1.º en la fusión RRF, y el
 reranker lo tiraba porque reordenaba por coseno crudo, ignorando la fusión.
+
+El mismo camino destapó un fallo más sutil: una sección se partía en 60 + 22 palabras y esa
+cola de 22 quedaba como **chunk huérfano**. Era un matiz del bloque anterior —suelto perdía
+la señal que lo hacía encontrable— y rankeaba 9.º con una ventana de 5: el dato estaba
+ingestado y era irrecuperable igual. Lo interesante es lo que la medición evitó. Un barrido
+de `MMR_LAMBDA` decía que bajarlo arreglaba el caso; después de recomponer el chunk, bajarlo
+lo **empeora**. Calibrar el reranker habría movido una constante global para tapar un defecto
+de chunking: el síntoma se iba, la causa quedaba, y el resto del sistema empeoraba. El fix
+fue `CHUNK_MIN_WORDS`, y `MMR_LAMBDA` quedó donde estaba.
 
 ## Seguridad y operación
 
@@ -128,7 +148,7 @@ api/       main.py — FastAPI: POST /ask, /ask/stream, GET /health
 api/static index.html — chat web servido desde la misma API (sin CORS)
 scripts/   run_ingest · query · ask                    (entry points de CLI)
 eval/      golden set · métricas · LLM-as-judge · catálogo congelado
-tests/     251 tests (pytest) — incluye integración HTTP y el JS del front
+tests/     279 tests (pytest) — incluye integración HTTP y el JS del front
 ```
 
 Los tests del frontend corren el `<script>` de `index.html` con un DOM mínimo desde node,
@@ -138,12 +158,30 @@ sin jsdom ni framework; se saltean solos si node no está instalado.
 
 Un número sin sus límites es marketing. Estos están medidos, no supuestos:
 
-- **El eval no es un instrumento de precisión.** Dos corridas idénticas, con el mismo
-  código y `temperature=0`, difirieron en **12 de 30 casos** (un veredicto se dio vuelta por
-  completo). La inferencia de un LLM en servidores compartidos no es determinista: batching
-  dinámico y punto flotante no asociativo en GPU. Conclusión práctica: una diferencia menor
-  que el rango observado es ruido, y las mejoras se verifican **caso por caso**. Por eso
-  existe `--repeticiones`.
+- **El eval no es un instrumento de precisión, pero se lo puede calibrar.** Dos corridas
+  idénticas, con el mismo código y el RAG en `temperature=0`, difirieron en **12 de 30
+  casos**. La inferencia de un LLM en servidores compartidos no es determinista: batching
+  dinámico y punto flotante no asociativo en GPU.
+  Fijarle al **juez** su propia `temperature=0` bajó esa cifra a **3 de 30** — medido, no
+  supuesto. Y los 3 que quedaron no eran ruido: iban los tres en la misma dirección y por el
+  mismo motivo, lo que delató un **defecto de la consigna**, no del sampling. La regla decía
+  penalizar lo "no verificable" y el juez nunca ve los documentos fuente: se le pedía un
+  juicio imposible con sus propios inputs. Reescribirla en términos de lo que sí puede ver
+  (el agregado no penaliza salvo que contradiga) llevó la cifra a **0 de 30**: 12 → 3 → 0,
+  cada paso medido.
+  Conclusión práctica: una diferencia menor que el rango observado es ruido, y por eso el
+  harness reporta `volatilidad` además del rango — el promedio no se mueve cuando dos casos
+  flipean en direcciones opuestas.
+- **El golden set está saturado, y eso es una limitación, no un logro.** La última corrida
+  dio 30/30 en el juez. Pero de los 5 casos que subieron, **solo uno fue una mejora del
+  sistema** (el multi-hop, verificado aparte con `--solo-retrieval`, sin depender del juez);
+  los otros 4 puntuaban PARCIAL por agregar información correcta y con la regla nueva son
+  CORRECTA **por definición**. No mejoró el RAG: cambió el criterio, y mezclar las dos cosas
+  fabrica un número que no significa nada.
+  Peor todavía para la medición: con todos los casos en CORRECTA **no queda nada que pueda
+  flipear**, así que el `0/30` de volatilidad no distingue "el juez es estable" de "no hay
+  margen para moverse". Un benchmark que se aprueba entero dejó de informar. El próximo paso
+  útil no es subir una métrica: es escribir casos que hoy fallen.
 - **El umbral de relevancia no evita alucinaciones.** Calibrado contra el golden set, los
   grupos **se solapan**: una pregunta fuera de alcance puntúa 0.568, más alto que 14 de las
   22 legítimas. No existe umbral que los separe. Lo que evita las invenciones es el

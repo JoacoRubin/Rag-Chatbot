@@ -56,6 +56,17 @@ EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 CHUNK_SIZE_WORDS = 80
 CHUNK_OVERLAP_WORDS = 15
 
+# Piso de palabras para el ÚLTIMO chunk de una sección. Debajo de esto se pega al
+# anterior de la misma sección en vez de quedar suelto.
+#
+# No es cosmético: un fragmento corto que cierra una sección casi siempre es un
+# MATIZ del bloque de arriba ("los plazos se cuentan sobre productos en stock…"),
+# y suelto pierde la señal que lo hacía encontrable. Medido en este corpus — el
+# plazo de fabricación a medida quedaba en una cola de 22 palabras que rankeaba
+# 9ª con una ventana de 5: el dato estaba ingestado y era irrecuperable igual.
+# Ampliar la ventana a 8 no lo arreglaba; recomponer el chunk sí.
+CHUNK_MIN_WORDS = 30
+
 # ─── Retrieval ────────────────────────────────────────────────────────────────
 # Cuántos chunks trae la búsqueda semántica por pregunta.
 RETRIEVAL_N_RESULTS = 5

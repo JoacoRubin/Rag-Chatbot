@@ -44,3 +44,63 @@ def test_las_lineas_de_igual_no_quedan_como_chunk():
 def test_sin_encabezados_la_seccion_es_none():
     resultado = chunk_document_estructurado("solo texto\n\nsin header", 100, 0)
     assert all(c["seccion"] is None for c in resultado)
+
+
+# ─── Colas huérfanas: el fragmento que queda solo y se vuelve irrecuperable ───
+# Bug real, encontrado midiendo. La sección "1. ZONAS Y PLAZOS DE ENTREGA" tiene
+# un bloque de ~60 palabras y otro de ~22. Con el límite en 80, el segundo no
+# entraba y quedaba SOLO como chunk propio:
+#
+#   "Los plazos se cuentan sobre productos en stock. Los muebles fabricados a
+#    medida se entregan una vez terminada la producción (30 a 45 días hábiles)."
+#
+# Ese fragmento es un MATIZ del anterior: sin él arriba no tiene casi señal
+# propia, ni léxica ni semántica. Resultado medido: rankeaba 9º con una ventana
+# de 5, la pregunta "¿cuánto tardo en tener un mueble a medida?" nunca lo veía, y
+# el LLM contestaba —con razón— que las fuentes no lo detallaban. Subir la
+# ventana a 8 NO lo arreglaba: el problema no era cuántos chunks se traen, era
+# que el dato vivía en un chunk que no se sostenía solo.
+
+
+def test_la_cola_corta_de_una_seccion_se_pega_al_chunk_anterior():
+    texto = (
+        "1. ZONAS Y PLAZOS DE ENTREGA\n\n"
+        + "palabra " * 70 + "\n\n"
+        + "Los plazos se cuentan sobre productos en stock. Los muebles a medida "
+          "se entregan una vez terminada la producción (30 a 45 días hábiles).\n"
+    )
+    chunks = chunk_document_estructurado(texto, chunk_size=80, overlap=0,
+                                         min_words=30)
+    assert len(chunks) == 1, "la cola quedó como chunk suelto"
+    assert "30 a 45 días hábiles" in chunks[0]["texto"]
+    assert "palabra" in chunks[0]["texto"], "perdió el contenido del chunk anterior"
+
+
+def test_una_cola_larga_sigue_siendo_su_propio_chunk():
+    """El merge es para fragmentos que no se sostienen solos. Uno con cuerpo
+    propio se queda como está: si no, se desarma el chunking entero."""
+    texto = ("1. SECCIÓN\n\n" + "alfa " * 70 + "\n\n" + "beta " * 60 + "\n")
+    chunks = chunk_document_estructurado(texto, chunk_size=80, overlap=0,
+                                         min_words=30)
+    assert len(chunks) == 2
+
+
+def test_no_se_pega_la_cola_a_un_chunk_de_otra_seccion():
+    """Pegar la cola de una sección al final de OTRA mezcla dos temas en un mismo
+    chunk. Es justo lo que el chunking por secciones existe para impedir."""
+    texto = ("1. PRIMERA\n" + "=" * 10 + "\n\n" + "alfa " * 70 + "\n\n"
+             "2. SEGUNDA\n" + "=" * 10 + "\n\ncola corta de la segunda.\n")
+    chunks = chunk_document_estructurado(texto, chunk_size=80, overlap=0,
+                                         min_words=30)
+    assert len(chunks) == 2
+    assert "alfa" not in chunks[1]["texto"]
+    assert chunks[1]["seccion"] == "2. SEGUNDA"
+
+
+def test_una_seccion_de_un_solo_chunk_corto_se_conserva():
+    """No hay anterior al que pegarla: perderla sería peor que dejarla corta."""
+    texto = "1. SECCIÓN\n\ndato suelto y breve.\n"
+    chunks = chunk_document_estructurado(texto, chunk_size=80, overlap=0,
+                                         min_words=30)
+    assert len(chunks) == 1
+    assert "dato suelto" in chunks[0]["texto"]

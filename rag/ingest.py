@@ -217,28 +217,54 @@ def _titulo_seccion(bloque: str) -> str | None:
     return " ".join(titulo) if titulo else None
 
 
-def chunk_document_estructurado(texto: str, chunk_size: int, overlap: int) -> list[dict]:
+def chunk_document_estructurado(texto: str, chunk_size: int, overlap: int,
+                                min_words: int = 0) -> list[dict]:
     """
     Como chunk_document, pero además ETIQUETA cada chunk con su sección y descarta
     las líneas de regla (===) que hoy ensucian el índice.
 
     Devuelve [{"texto": str, "seccion": str | None}]. Nunca mezcla contenido de dos
     secciones distintas: al cruzar un encabezado, cierra el chunk en construcción.
+
+    `min_words` evita las COLAS HUÉRFANAS: cuando al cerrar una sección el último
+    chunk queda por debajo de ese mínimo, se pega al chunk anterior de LA MISMA
+    sección. Sale de un fallo medido, no de una intuición — la sección de plazos
+    de entrega se partía en 60 + 22 palabras, y ese fragmento de 22 decía:
+
+        "Los plazos se cuentan sobre productos en stock. Los muebles fabricados a
+         medida se entregan una vez terminada la producción (30 a 45 días hábiles)."
+
+    Es un MATIZ del bloque anterior: separado no se sostiene. Sin el contexto de
+    arriba casi no tiene señal propia, así que rankeaba 9º con una ventana de 5 y
+    la pregunta por el plazo de un mueble a medida nunca lo recuperaba. El LLM
+    respondía que las fuentes no lo detallaban, que era LA VERDAD, y el juez lo
+    reprobaba. Subir la ventana a 8 no lo arreglaba: el problema nunca fue cuántos
+    chunks se traen sino que el dato vivía en uno que no se sostenía solo.
     """
     resultado: list[dict] = []
     seccion: str | None = None
     actual: list[str] = []
     conteo = 0
 
-    def _cerrar() -> None:
+    def _cerrar(fin_de_seccion: bool = False) -> None:
         nonlocal actual, conteo
-        if actual:
-            resultado.append({"texto": "\n\n".join(actual), "seccion": seccion})
-            actual, conteo = [], 0
+        if not actual:
+            return
+        texto_chunk = "\n\n".join(actual)
+        # Solo al cerrar la SECCIÓN: un chunk corto en el medio va a recibir más
+        # bloques enseguida, no está huérfano. Huérfano es el que ya no va a
+        # crecer más. Y se pega al anterior únicamente si comparte sección: unir
+        # dos secciones en un chunk es justo lo que este chunking evita.
+        if (fin_de_seccion and min_words and len(texto_chunk.split()) < min_words
+                and resultado and resultado[-1]["seccion"] == seccion):
+            resultado[-1]["texto"] += "\n\n" + texto_chunk
+        else:
+            resultado.append({"texto": texto_chunk, "seccion": seccion})
+        actual, conteo = [], 0
 
     for bloque in _bloques(texto):
         if _es_encabezado(bloque):
-            _cerrar()                       # no cruzamos secciones
+            _cerrar(fin_de_seccion=True)    # no cruzamos secciones
             seccion = _titulo_seccion(bloque) or seccion
             continue
 
@@ -254,7 +280,7 @@ def chunk_document_estructurado(texto: str, chunk_size: int, overlap: int) -> li
         actual.append(bloque)
         conteo += n_palabras
 
-    _cerrar()
+    _cerrar(fin_de_seccion=True)            # el final del documento cierra sección
     return resultado
 
 
@@ -280,7 +306,9 @@ def main() -> None:
     metadatas: list[dict] = []
     for nombre, texto in documentos:
         for i, frag in enumerate(
-            chunk_document_estructurado(texto, config.CHUNK_SIZE_WORDS, config.CHUNK_OVERLAP_WORDS)
+            chunk_document_estructurado(texto, config.CHUNK_SIZE_WORDS,
+                                        config.CHUNK_OVERLAP_WORDS,
+                                        config.CHUNK_MIN_WORDS)
         ):
             chunks.append(frag["texto"])
             # Chroma no acepta None en metadata → sección vacía como "".

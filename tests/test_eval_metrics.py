@@ -7,8 +7,9 @@ golden set contra el RAG vive en eval/run_eval.py (esa sí consume cuota).
 
 TDD: se escriben ANTES de eval/metrics.py (arrancan en rojo).
 """
-from eval.metrics import (cosine_similarity, desglose, dispersion, hit_rate,
-                          resumen, retrieval_hit, seccion_hit)
+from eval.metrics import (cosine_similarity, dato_hit, desglose, dispersion,
+                          hit_rate, resumen, retrieval_hit, seccion_hit,
+                          volatilidad)
 
 
 def test_retrieval_hit_true_cuando_la_fuente_esperada_esta():
@@ -153,6 +154,113 @@ def test_una_sola_corrida_tiene_rango_cero():
 
 def test_dispersion_sin_datos_no_rompe():
     assert dispersion([]) == {"n": 0}
+
+
+# ─── Volatilidad: los flips que el promedio esconde ───────────────────────────
+# `dispersion` mide el RANGO DEL PROMEDIO GLOBAL, y eso NO responde si el
+# instrumento es estable. Medido en este proyecto: el rango del promedio del juez
+# dio 0.05 (parecía sólido) mientras 3 de 30 casos cambiaban de veredicto. Con
+# flips en direcciones opuestas el promedio ni se mueve: se cancelan entre sí.
+# La pregunta honesta es CUÁNTOS CASOS cambian, y hay que contarla por caso.
+
+
+def test_volatilidad_cuenta_los_casos_que_cambian_de_veredicto():
+    v = volatilidad([["CORRECTA", "PARCIAL", "CORRECTA"],
+                     ["CORRECTA", "PARCIAL", "INCORRECTA"]])
+    assert v["inestables"] == 1
+    assert v["n_casos"] == 3
+    assert v["indices"] == [2]
+
+
+def test_volatilidad_cero_cuando_las_pasadas_coinciden():
+    iguales = ["CORRECTA", "PARCIAL"]
+    v = volatilidad([iguales, list(iguales)])
+    assert v["inestables"] == 0
+    assert v["tasa"] == 0.0
+
+
+def test_volatilidad_detecta_flips_que_se_cancelan_en_el_promedio():
+    """EL caso que motivó la métrica: un caso mejora, otro empeora, el promedio
+    queda idéntico y `dispersion` reporta rango 0. El eval parece estable y no lo
+    está: dos de dos casos cambiaron de veredicto."""
+    p1 = ["CORRECTA", "INCORRECTA"]
+    p2 = ["INCORRECTA", "CORRECTA"]
+    assert dispersion([1.0 / 2, 1.0 / 2])["rango"] == 0.0   # el promedio no se movió
+    assert volatilidad([p1, p2])["inestables"] == 2         # pero TODO cambió
+
+
+def test_volatilidad_compara_solo_los_casos_que_todas_las_pasadas_evaluaron():
+    """Una pasada se puede cortar por cuota a mitad de camino. Comparar contra
+    índices que la otra nunca evaluó inventaría inestabilidad que no se midió."""
+    v = volatilidad([["CORRECTA", "PARCIAL", "CORRECTA"], ["CORRECTA", "PARCIAL"]])
+    assert v["n_casos"] == 2
+    assert v["inestables"] == 0
+
+
+def test_volatilidad_no_aplica_con_una_sola_pasada():
+    """Con una sola corrida no hay nada que comparar. Decirlo es más honesto que
+    devolver 0 inestables, que se lee como 'estable'."""
+    assert volatilidad([["CORRECTA"]])["aplica"] is False
+    assert volatilidad([])["aplica"] is False
+
+
+def test_volatilidad_ignora_pasadas_vacias():
+    v = volatilidad([["CORRECTA", "PARCIAL"], [], ["CORRECTA", "INCORRECTA"]])
+    assert v["n_pasadas"] == 2
+    assert v["inestables"] == 1
+
+
+# ─── Dato: el hecho pedido tiene que estar en el contexto ─────────────────────
+# `retrieval_hit` mide ARCHIVO y `seccion_hit` mide SECCIÓN. Las dos aprobaron un
+# caso real donde NINGÚN chunk recuperado traía el dato que la pregunta pedía: el
+# plazo de fabricación quedó en el puesto 9 del ranking con una ventana de 5, y
+# el LLM respondió —con razón— que las fuentes no lo detallaban. Dos métricas en
+# verde sobre un retrieval que falló. Lo que faltaba medir es el DATO.
+
+
+def test_dato_hit_true_cuando_el_dato_esta_en_algun_chunk():
+    assert dato_hit(["bla bla", "demora 30 a 45 días hábiles"],
+                    "45 días hábiles") is True
+
+
+def test_dato_hit_false_cuando_ningun_chunk_lo_trae():
+    """EL caso real: los archivos correctos llegaron, el dato no."""
+    recuperados = ["En CABA y GBA la entrega incluye el armado sin costo.",
+                   "Al recibir el mueble, revisalo delante del transportista."]
+    assert dato_hit(recuperados, "45 días hábiles") is False
+
+
+def test_dato_hit_atraviesa_el_salto_de_linea_del_corpus():
+    """El corpus viene con los renglones cortados a lo ancho: el texto real dice
+    '30 y 45 días\\nhábiles'. Un match por substring crudo falla acá y reporta un
+    fallo que no existe. Por eso se normalizan los espacios ANTES de comparar."""
+    assert dato_hit(["La fabricación a medida demora entre 30 y 45 días\nhábiles."],
+                    "45 días hábiles") is True
+
+
+def test_dato_hit_ignora_mayusculas_y_acentos():
+    """El dato se escribe a mano en el golden set; no puede fallar por una tilde."""
+    assert dato_hit(["DEMORA 45 DIAS HABILES"], "45 días hábiles") is True
+
+
+def test_dato_hit_exige_todos_los_datos_declarados():
+    """Una pregunta multi-hop necesita los DOS datos en el contexto. Traer uno no
+    es medio acierto: con la mitad, la respuesta sale incompleta igual."""
+    chunks = ["demora 45 días hábiles"]
+    assert dato_hit(chunks, ["45 días hábiles", "armado sin costo"]) is False
+    chunks.append("en CABA la entrega incluye el armado sin costo")
+    assert dato_hit(chunks, ["45 días hábiles", "armado sin costo"]) is True
+
+
+def test_dato_hit_no_aplica_sin_dato_declarado():
+    """Se adopta caso por caso, sin ensuciar el promedio de los que no lo declaran."""
+    assert dato_hit(["lo que sea"], None) is None
+    assert dato_hit(["lo que sea"], []) is None
+    assert dato_hit(["lo que sea"], "") is None
+
+
+def test_dato_hit_tolera_chunks_vacios_o_nulos():
+    assert dato_hit(["", None, "45 días hábiles"], "45 días hábiles") is True
 
 
 # ─── Desglose por dificultad ──────────────────────────────────────────────────

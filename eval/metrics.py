@@ -8,7 +8,91 @@ Dos preguntas que responde toda evaluación de RAG:
 Son funciones puras (matemática sobre listas/vectores): no tocan Chroma, ni el
 modelo, ni Gemini. Se testean gratis. La corrida real vive en run_eval.py.
 """
+import unicodedata
+
 import numpy as np
+
+
+def _normalizar_texto(texto: str) -> str:
+    """
+    Deja un texto comparable: sin acentos, en minúsculas y con los espacios
+    colapsados.
+
+    Lo de los espacios NO es cosmético. El corpus viene con los renglones
+    cortados a lo ancho, así que el plazo de fabricación está escrito
+    literalmente como "30 y 45 días\\nhábiles". Buscar "45 días hábiles" por
+    substring crudo da False y reporta como fallo del retrieval algo que sí
+    estaba en el contexto. Un falso negativo en la métrica es peor que no tener
+    la métrica: manda a arreglar lo que no está roto.
+    """
+    plano = unicodedata.normalize("NFKD", texto or "")
+    sin_acentos = "".join(c for c in plano if not unicodedata.combining(c))
+    return " ".join(sin_acentos.lower().split())
+
+
+def dato_hit(textos_recuperados: list[str],
+             datos_esperados: str | list[str] | None = None) -> bool | None:
+    """
+    ¿El DATO que la pregunta pide está en el contexto recuperado? True/False/None.
+
+    Existe por un fallo real que las otras dos métricas aprobaron. La pregunta
+    "encargué un mueble a medida, ¿cuánto tardo en tenerlo armado?" recuperó los
+    archivos esperados (`retrieval_hit` → HIT) y las secciones esperadas
+    (`seccion_hit` → HIT), pero NINGUNO de los cinco chunks traía el plazo de
+    fabricación: quedó en el puesto 9 con una ventana de 5. El LLM contestó que
+    las fuentes no lo detallaban, que era LA VERDAD, y el juez lo reprobó.
+
+    Dos métricas en verde sobre un retrieval que falló. `retrieval_hit` mira el
+    ARCHIVO y `seccion_hit` la SECCIÓN; ninguna mira si vino el HECHO. En un
+    corpus donde un mismo archivo mezcla temas, acertar el archivo puede no
+    querer decir nada — y acá no quiso decir nada.
+
+    Se exigen TODOS los datos declarados: una pregunta multi-hop necesita las dos
+    puntas en el contexto, y traer una sola no es medio acierto. Con la mitad, la
+    respuesta sale incompleta igual.
+
+    Devuelve None si el caso no declara datos, para poder adoptarla de a poco sin
+    ensuciar el promedio de los casos que todavía no la usan.
+    """
+    if not datos_esperados:
+        return None
+    requeridos = ([datos_esperados] if isinstance(datos_esperados, str)
+                  else list(datos_esperados))
+    contexto = _normalizar_texto(" ".join(t or "" for t in textos_recuperados))
+    return all(_normalizar_texto(d) in contexto for d in requeridos)
+
+
+def volatilidad(veredictos_por_pasada: list[list[str]]) -> dict:
+    """
+    Cuántos CASOS cambian de veredicto entre pasadas idénticas.
+
+    `dispersion` ya reporta el rango del PROMEDIO GLOBAL, y no alcanza: dos flips
+    en direcciones opuestas se cancelan y el promedio queda clavado. Medido en
+    este proyecto — rango del promedio del juez 0.05, que se lee como sólido,
+    mientras 3 de 30 casos cambiaban de veredicto entre corridas.
+
+    La pregunta que importa antes de creerle a una mejora no es "¿cuánto se movió
+    el promedio?" sino "¿cuántos casos son inestables?". Y esa hay que contarla
+    caso por caso: agregada se pierde.
+
+    Compara solo los índices que TODAS las pasadas evaluaron. Una corrida se
+    puede cortar por cuota a mitad de camino, y contar como inestable un caso que
+    una de las pasadas nunca vio sería inventar ruido que no se midió.
+    """
+    pasadas = [p for p in veredictos_por_pasada if p]
+    if len(pasadas) < 2:
+        return {"aplica": False, "n_pasadas": len(pasadas)}
+
+    n = min(len(p) for p in pasadas)
+    inestables = [i for i in range(n) if len({p[i] for p in pasadas}) > 1]
+    return {
+        "aplica": True,
+        "n_pasadas": len(pasadas),
+        "n_casos": n,
+        "inestables": len(inestables),
+        "tasa": round(len(inestables) / n, 3) if n else 0.0,
+        "indices": inestables,
+    }
 
 
 def retrieval_hit(fuentes_recuperadas: list[str],

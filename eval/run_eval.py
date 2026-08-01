@@ -277,8 +277,13 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
     """Una pasada completa sobre el golden set. Devuelve las métricas crudas."""
     hits: list[bool | None] = []
     hits_seccion: list[bool | None] = []
+    hits_dato: list[bool | None] = []
     sims: list[float] = []
     puntajes: list[float] = []
+    # Los VEREDICTOS, no solo sus puntajes: la volatilidad se cuenta comparando
+    # el veredicto de cada caso entre pasadas, y un promedio no se puede
+    # descomponer de vuelta en los casos que lo formaron.
+    veredictos: list[str] = []
     etiquetas: list[str] = []
 
     print(f"Evaluando {len(casos)} casos{' (con juez LLM)' if args.judge else ''}...\n")
@@ -307,17 +312,24 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
 
             hit = metrics.retrieval_hit(fuentes, fuente_esperada, requeridas)
             hit_sec = metrics.seccion_hit(secciones, caso.get("seccion_esperada"))
+            # El nivel que a las otras dos se les escapa: archivo y sección
+            # pueden estar los dos bien y el HECHO pedido no haber llegado.
+            hit_dato = metrics.dato_hit([s.get("texto", "") for s in r["sources"]],
+                                        caso.get("dato_esperado"))
             # Sin generación no hay respuesta que comparar: la similitud no aplica.
             sim = 0.0 if args.solo_retrieval else metrics.cosine_similarity(
                 modelo.encode(r["answer"]), modelo.encode(esperada))
             hits.append(hit)
             hits_seccion.append(hit_sec)
+            hits_dato.append(hit_dato)
             sims.append(sim)
             etiquetas.append(dificultad)
 
             marca = "n/a " if hit is None else ("HIT " if hit else "MISS")
             if hit_sec is False:
                 marca = "SEC!"        # archivo bien, sección mal: el fallo que se esconde
+            if hit_dato is False:
+                marca = "DATO"        # archivo y sección bien, el HECHO no llegó
             if historial:
                 tipo = "[mt] "                       # multi-turno
             elif origen == "catalogo":
@@ -338,6 +350,7 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
                 from eval import judge          # import perezoso: solo si se pide
                 v = _reintentar(lambda: judge.evaluar(pregunta, esperada, r["answer"]))
                 puntajes.append(v["puntaje"])
+                veredictos.append(v["veredicto"])
                 linea += f"  juez={v['veredicto']:<11}"
 
             print(f"{linea}  {pregunta}", flush=True)
@@ -362,8 +375,9 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
         else:
             print(f"\n[ERROR] La corrida se cortó en el caso {evaluados + 1}: {e}")
 
-    return {"hits": hits, "hits_seccion": hits_seccion, "sims": sims,
-            "puntajes": puntajes, "etiquetas": etiquetas, "evaluados": evaluados}
+    return {"hits": hits, "hits_seccion": hits_seccion, "hits_dato": hits_dato,
+            "sims": sims, "puntajes": puntajes, "veredictos": veredictos,
+            "etiquetas": etiquetas, "evaluados": evaluados}
 
 
 def _reportar(casos: list[dict], pasadas: list[dict], args) -> None:
@@ -390,6 +404,16 @@ def _reportar(casos: list[dict], pasadas: list[dict], args) -> None:
     if con_seccion:
         print(f"  seccion_hit_rate: {round(metrics.hit_rate(hits_seccion), 3)} "
               f"(sobre {len(con_seccion)} casos que la declaran)")
+
+    # El nivel más fino y el único que no se puede fingir: ¿llegó el HECHO?
+    # Se reporta junto a los otros dos hit rates a propósito. Un caso real tuvo
+    # archivo OK, sección OK y dato ausente; con las dos primeras métricas solas,
+    # el tablero decía verde sobre un retrieval que había fallado.
+    hits_dato = ultima.get("hits_dato", [])
+    con_dato = [h for h in hits_dato if h is not None]
+    if con_dato:
+        print(f"  dato_hit_rate: {round(metrics.hit_rate(hits_dato), 3)} "
+              f"(sobre {len(con_dato)} casos que declaran el dato)")
 
     # Desglose por dificultad: los fáciles son test de REGRESIÓN (si bajan, algo
     # se rompió); los difíciles son la BRÚJULA (ahí está lo que falta mejorar).
@@ -425,8 +449,26 @@ def _reportar(casos: list[dict], pasadas: list[dict], args) -> None:
                   f"min={d_juez['min']} max={d_juez['max']} RANGO={d_juez['rango']}")
         print("    → una diferencia MENOR que el rango no es una mejora: es ruido.")
 
+        # VOLATILIDAD, pegada al rango a propósito: los dos números miden la
+        # estabilidad del instrumento y leer uno sin el otro engaña. El rango es
+        # del PROMEDIO, y dos flips en direcciones opuestas se cancelan ahí
+        # adentro sin dejar rastro. Pasó en este proyecto: rango del juez 0.05,
+        # que se lee sólido, con 3 de 30 casos cambiando de veredicto.
+        if args.judge:
+            vol = metrics.volatilidad([p["veredictos"] for p in pasadas])
+            if vol["aplica"]:
+                print(f"\n  volatilidad del juez: {vol['inestables']}/{vol['n_casos']} "
+                      f"casos cambiaron de veredicto (tasa={vol['tasa']})")
+                if vol["inestables"]:
+                    for i in vol["indices"]:
+                        print(f"    · {casos[i]['pregunta'][:68]}")
+                    print("    → el promedio puede no moverse aunque estos casos "
+                          "flipeen: se cancelan entre sí.")
+
     print("\n  marcas: [cat] catálogo · [mt] multi-turno · [sin] síntesis (exige todas"
           " las fuentes)\n          [dif] difícil · [neg] fuera de alcance")
+    print("  SEC! = archivo correcto, sección equivocada · DATO = archivo y sección")
+    print("  correctos pero el HECHO pedido no llegó al contexto (el fallo más tapado).")
     print("  los casos [neg] y [cat] salen n/a en retrieval y no entran al hit rate:")
     print("  su respuesta no sale de los documentos. Ahí vale el juez, no la recuperación.")
 

@@ -18,12 +18,33 @@
 # umbral se aplica después, en la generación), así que un negativo no puede
 # acertarlo nunca. Ahí lo que se mide es la respuesta, no la recuperación.
 #
+# `dato_esperado` es el nivel más fino: el HECHO que tiene que llegar al contexto
+# recuperado. Existe porque `fuente_esperada` (archivo) y `seccion_esperada`
+# (sección) aprobaron los dos un retrieval que había fallado — el plazo de
+# fabricación no estaba en NINGUNO de los 5 chunks, el LLM contestó que las
+# fuentes no lo detallaban (era cierto) y el juez lo reprobó. Dos métricas en
+# verde sobre un fallo real.
+#
+# Cómo se escribe:
+#   - En su forma más CORTA e invariante. El corpus corta los renglones a lo
+#     ancho ("30 y 45 días\nhábiles"), así que conviene "45 días hábiles" y no
+#     "entre 30 y 45 días hábiles". La comparación normaliza espacios, acentos y
+#     mayúsculas, pero no adivina sinónimos.
+#   - Se exigen TODOS los datos de la lista: una pregunta multi-hop necesita las
+#     dos puntas en el contexto, y traer una sola no es medio acierto.
+#   - Es opt-in caso por caso: sin declararlo, la métrica sale `n/a` y no ensucia
+#     el promedio de los que todavía no lo usan.
+#
 # Reglas para no dejarlo podrir (las cuida tests/test_golden_set.py):
 #   - Toda fuente esperada tiene que existir en `config.DOCS_DIR`.
 #   - Ningún caso puede aceptar TODOS los documentos como válidos (si no, el hit
 #     rate da 1.0 siempre y deja de medir).
 #   - La `respuesta_esperada` de los negativos tiene que ser EXACTAMENTE
 #     `generation.MENSAJE_SIN_CONTEXTO`.
+#   - Todo `dato_esperado` tiene que existir de verdad en algún documento. Si no,
+#     el caso falla para siempre por un typo y manda a arreglar un retrieval sano:
+#     una métrica que puede acusar en falso hace más daño que no tenerla.
+#   - Los casos negativos no declaran dato (no hay hecho que recuperar).
 #
 # Regla de redacción: la respuesta esperada cubre lo que la PREGUNTA pide, ni más
 # ni menos. Meter datos que no se preguntaron hace que una respuesta correcta
@@ -34,6 +55,7 @@ casos:
   - pregunta: "¿Dónde queda el showroom y en qué horarios atienden?"
     fuente_esperada: ["01-sobre-hermanos-jota.txt", "05-preguntas-frecuentes.txt"]
     seccion_esperada: ["2. SHOWROOM Y HORARIOS", "PRODUCTOS Y FABRICACIÓN"]
+    dato_esperado: ["San Juan 2847"]
     respuesta_esperada: >-
       En Av. San Juan 2847, barrio de San Cristóbal, CABA. Atiende de lunes a
       viernes de 9:00 a 18:00 y sábados de 10:00 a 13:00. Domingos y feriados
@@ -42,6 +64,7 @@ casos:
   - pregunta: "¿Qué seña piden para empezar a fabricar un mueble a medida?"
     fuente_esperada: ["01-sobre-hermanos-jota.txt", "05-preguntas-frecuentes.txt"]
     seccion_esperada: ["3. FABRICACIÓN A MEDIDA", "PRODUCTOS Y FABRICACIÓN"]
+    dato_esperado: ["seña del 50%"]
     respuesta_esperada: >-
       Una seña del 50% para iniciar la producción.
 
@@ -49,6 +72,7 @@ casos:
   - pregunta: "¿Cuánto cuesta el envío a GBA?"
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
     seccion_esperada: ["2. COSTOS DE ENVÍO", "ENVÍOS"]
+    dato_esperado: ["12.000"]
     respuesta_esperada: >-
       GBA tiene un costo fijo de $12.000, sin importar el monto de la compra.
 
@@ -56,6 +80,7 @@ casos:
   - pregunta: "¿Qué hago si el mueble me llega dañado por el transporte?"
     fuente_esperada: "02-envios-y-entregas.txt"
     seccion_esperada: ["4. RECEPCIÓN DEL PEDIDO"]
+    dato_esperado: ["48 horas"]
     respuesta_esperada: >-
       Revisalo delante del transportista y, si notás un daño, dejalo asentado en
       el remito y avisanos dentro de las 48 horas con fotos. Gestionamos el
@@ -64,6 +89,7 @@ casos:
   - pregunta: "¿El mueble llega armado?"
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
     seccion_esperada: ["3. ARMADO E INSTALACIÓN", "ENVÍOS"]
+    dato_esperado: ["armado sin costo"]
     respuesta_esperada: >-
       En CABA y GBA la entrega incluye el armado sin costo adicional. Al interior
       los muebles viajan desarmados o semi-armados, con instrucciones y la
@@ -74,6 +100,7 @@ casos:
   - pregunta: "¿La garantía cubre el daño por dejar el mueble al sol?"
     fuente_esperada: "03-garantia-y-cuidado.txt"
     seccion_esperada: ["2. QUÉ NO CUBRE LA GARANTÍA"]
+    dato_esperado: ["sol directo"]
     respuesta_esperada: >-
       No. La garantía no cubre la exposición prolongada al sol directo, la humedad
       extrema ni las fuentes de calor, que pueden decolorar o deformar la madera.
@@ -81,6 +108,7 @@ casos:
   - pregunta: "¿Cada cuánto hay que pasarle cera o aceite a la madera?"
     fuente_esperada: ["03-garantia-y-cuidado.txt", "05-preguntas-frecuentes.txt"]
     seccion_esperada: ["3. CUIDADO DE LA MADERA", "GARANTÍA Y CUIDADO"]
+    dato_esperado: ["una o dos veces al año"]
     respuesta_esperada: >-
       Una o dos veces al año, para nutrir la terminación.
 
@@ -88,6 +116,7 @@ casos:
   - pregunta: "¿Hay descuento si pago por transferencia bancaria?"
     fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
     seccion_esperada: ["1. MEDIOS DE PAGO", "PAGOS, CAMBIOS Y DEVOLUCIONES"]
+    dato_esperado: ["10% de descuento"]
     respuesta_esperada: >-
       Sí, 10% de descuento sobre el precio de lista pagando por transferencia
       bancaria.
@@ -95,6 +124,7 @@ casos:
   - pregunta: "¿Cuántos días tengo para arrepentirme de una compra hecha por la web?"
     fuente_esperada: ["04-pagos-cambios-devoluciones.txt", "05-preguntas-frecuentes.txt"]
     seccion_esperada: ["3. DEVOLUCIONES Y BOTÓN DE ARREPENTIMIENTO", "PAGOS, CAMBIOS Y DEVOLUCIONES"]
+    dato_esperado: ["10 días corridos"]
     respuesta_esperada: >-
       10 días corridos desde la entrega, sin necesidad de justificar el motivo,
       por la Ley de Defensa del Consumidor.
@@ -110,6 +140,7 @@ casos:
   - pregunta: "¿Los muebles son de madera maciza de verdad?"
     fuente_esperada: ["05-preguntas-frecuentes.txt", "01-sobre-hermanos-jota.txt"]
     seccion_esperada: ["1. QUIÉNES SOMOS", "PRODUCTOS Y FABRICACIÓN"]
+    dato_esperado: ["petiribí"]
     respuesta_esperada: >-
       Sí, se trabaja con maderas nobles como paraíso, petiribí y guatambú. Es un
       material vivo: puede tener pequeñas variaciones de veta y color, propias de
@@ -131,6 +162,7 @@ casos:
     dificultad: dificil
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
     seccion_esperada: ["2. COSTOS DE ENVÍO", "ENVÍOS"]
+    dato_esperado: ["150.000"]
     respuesta_esperada: >-
       $8.000. El envío en CABA es sin cargo solo en compras superiores a $150.000,
       y $120.000 queda por debajo de ese monto.
@@ -141,10 +173,19 @@ casos:
   # daba MISS mientras el juez daba CORRECTA. Esa contradicción era la pista: si
   # la respuesta sale bien sin el documento que yo exigía, el que estaba
   # equivocado era el criterio.
+  # El caso que destapó el punto ciego de las métricas. Recuperaba el archivo
+  # esperado (HIT) y la sección esperada (HIT) y ninguno de los 5 chunks traía el
+  # plazo de fabricación: quedaba 9º con una ventana de 5. El LLM contestaba que
+  # las fuentes no lo detallaban —era cierto— y el juez lo reprobaba. Dos métricas
+  # en verde sobre un retrieval fallado. `dato_esperado` es la que sí lo ve.
+  # Los datos se escriben en su forma más corta e invariante: el corpus corta los
+  # renglones ("30 y 45 días\nhábiles"), así que "45 días hábiles" matchea y
+  # "entre 30 y 45 días hábiles" no.
   - pregunta: "Encargué un mueble a medida con entrega en CABA. ¿Cuánto tardo en tenerlo armado en casa?"
     dificultad: dificil
     fuente_esperada: ["02-envios-y-entregas.txt", "05-preguntas-frecuentes.txt"]
     seccion_esperada: ["1. ZONAS Y PLAZOS DE ENTREGA", "3. ARMADO E INSTALACIÓN", "ENVÍOS"]
+    dato_esperado: ["45 días hábiles", "armado sin costo"]
     respuesta_esperada: >-
       La fabricación a medida demora entre 30 y 45 días hábiles, y la entrega se
       hace una vez terminada la producción. En CABA la entrega incluye el armado

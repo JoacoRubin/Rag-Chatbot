@@ -177,3 +177,39 @@ def test_no_se_aceptan_todas_las_fuentes_como_validas():
     total = len([p for p in config.DOCS_DIR.iterdir() if p.is_file()])
     for caso in cargar_casos():
         assert len(_fuentes_esperadas(caso)) < total, caso["pregunta"]
+
+
+# ─── El dato declarado tiene que existir en el corpus ─────────────────────────
+# `dato_esperado` mide si el HECHO pedido llegó al contexto recuperado — el nivel
+# que `retrieval_hit` (archivo) y `seccion_hit` (sección) no ven. Pero se escribe
+# a mano, y una letra de más lo vuelve imposible de cumplir: el eval marcaría un
+# fallo de retrieval eterno por un typo, y mandaría a arreglar algo que está sano.
+# Una métrica que puede acusar en falso hace más daño que no tenerla.
+
+
+def _corpus_normalizado() -> str:
+    from eval.metrics import _normalizar_texto
+    textos = [p.read_text(encoding="utf-8", errors="ignore")
+              for p in config.DOCS_DIR.iterdir() if p.is_file()]
+    return _normalizar_texto(" ".join(textos))
+
+
+def test_todo_dato_esperado_existe_en_el_corpus():
+    corpus = _corpus_normalizado()
+    from eval.metrics import _normalizar_texto
+    for caso in cargar_casos():
+        declarados = caso.get("dato_esperado") or []
+        if isinstance(declarados, str):
+            declarados = [declarados]
+        for dato in declarados:
+            assert _normalizar_texto(dato) in corpus, (
+                f"'{dato}' no está en ningún documento — el golden set miente, "
+                f"no el retrieval. Caso: {caso['pregunta']}")
+
+
+def test_los_casos_negativos_no_declaran_dato():
+    """Un caso fuera de alcance no tiene hecho que recuperar: declarar uno lo
+    convertiría en un fallo garantizado y sin sentido."""
+    for caso in cargar_casos():
+        if caso.get("origen") == "ninguno":
+            assert not caso.get("dato_esperado"), caso["pregunta"]

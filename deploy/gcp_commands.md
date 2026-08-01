@@ -26,15 +26,24 @@ Sprint 5 por lo que efectivamente está corriendo.
 
 ## 1. Deploy de la API
 
+Dos pasos: buildear al repositorio `rag` y desplegar esa imagen.
+
 ```bash
-gcloud run deploy rag-api \
-  --source . \
-  --region=southamerica-east1
+IMG=southamerica-east1-docker.pkg.dev/project-04188e27-d274-44fa-aca/rag/rag-api
+
+gcloud builds submit --tag $IMG:<tag> --timeout=2400s
+
+gcloud run deploy rag-api --image=$IMG:<tag> --region=southamerica-east1
 ```
 
-Buildea con Cloud Build usando el `Dockerfile` y publica la revisión nueva.
+🚨 **NO usar `gcloud run deploy --source .`**, por más que sea un comando en vez de
+dos. Esa flag crea y usa un repositorio propio llamado `cloud-run-source-deploy`,
+que es exactamente el que se acumuló hasta **13,61 GB** y hubo que borrar entero
+(ver §7). Buildear al repo `rag` mantiene UNA sola fuente de imágenes, con su
+cleanup policy puesta. Si alguien corre `--source .` una vez, el repo viejo vuelve
+a existir —vacío y sin política— y la fuga arranca de nuevo.
 
-⚠️ **`--source` respeta `.gcloudignore`, NO `.gitignore`.** El `.gcloudignore` de
+⚠️ **El build respeta `.gcloudignore`, NO `.gitignore`.** El `.gcloudignore` de
 este repo deja subir `chroma_db/` a propósito: el `COPY chroma_db/` del Dockerfile
 la necesita. Si se borra ese archivo, gcloud cae al `.gitignore` —que sí ignora
 `chroma_db/`— y el build falla en la nube.
@@ -242,7 +251,7 @@ gasto puntual: es una fuga que **crece ~$0,08/mes por cada deploy, para siempre*
 ### La política (ya aplicada)
 
 ```bash
-gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+gcloud artifacts repositories set-cleanup-policies rag \
   --location=southamerica-east1 --policy=cleanup-policy.json --no-dry-run
 ```
 
@@ -272,7 +281,7 @@ de ~$0,17/mes más), cambiar `keepCount` en `deploy/cleanup-policy.json` y reapl
 pero solo *reporta* en los logs lo que borraría, sin borrar nada. Verificar con:
 
 ```bash
-gcloud artifacts repositories describe cloud-run-source-deploy \
+gcloud artifacts repositories describe rag \
   --location=southamerica-east1 --format="value(cleanupPolicyDryRun)"
 # vacío/False = está borrando de verdad
 ```
@@ -293,16 +302,57 @@ gcloud artifacts docker images delete <IMAGEN>@sha256:<digest> --delete-tags --q
 referencian**: siguen listadas, pero no pueden levantar instancias. El rollback a
 esas revisiones deja de existir. Es irreversible.
 
-### El tamaño reportado NO baja al instante
+### 🚨 Borrar las imágenes NO libera el espacio: hay que borrar el REPOSITORIO
 
-Después de borrar las 14, `repositories list` seguía mostrando 12,86 GB y quedaban
-141 archivos por 12,56 GB. **No es un error**: Artifact Registry recolecta las capas
-huérfanas de forma asincrónica (hasta ~24 h). La facturación sigue al tamaño real,
-no al reporte cacheado. Verificar al día siguiente:
+Éste es el hallazgo más caro de la limpieza, y contradice lo que parecía sentido común.
+
+Después de borrar 16 imágenes a lo largo del día, `repositories list` seguía marcando
+**13,94 GB**. Lo primero fue asumir que era el reporte, que está cacheado. No lo era —
+se midieron los bytes reales:
 
 ```bash
-gcloud artifacts repositories list --format="table(name,sizeBytes)"
+# Los bytes que se facturan de verdad, no el numero cacheado del repositorio
+gcloud artifacts files list --repository=rag --location=southamerica-east1 --format=json \
+  | python -c "import sys,json; d=json.load(sys.stdin); \
+      print(sum(int(f.get('sizeBytes',0) or 0) for f in d)/1024**3, 'GB')"
 ```
+
+**157 archivos, 13,61 GB almacenados** con UNA sola imagen viva de 0,57 GB. El repo
+tenía 1 paquete y 1 versión: los otros 156 archivos eran capas sin dueño. La
+recolección asincrónica **no había reclamado nada** y no hay API pública para
+forzarla.
+
+La salida fue recrear el repositorio, en un orden que no puede alterarse porque
+producción depende del repo viejo hasta el paso 3:
+
+```bash
+# 1. repo nuevo, con su cleanup policy desde el minuto cero
+gcloud artifacts repositories create rag --repository-format=docker \
+  --location=southamerica-east1
+gcloud artifacts repositories set-cleanup-policies rag \
+  --location=southamerica-east1 --policy=deploy/cleanup-policy.json --no-dry-run
+
+# 2. buildear ahi (`gcloud artifacts docker images copy` NO existe en gcloud 577)
+gcloud builds submit --tag southamerica-east1-docker.pkg.dev/<proyecto>/rag/rag-api:<tag>
+
+# 3. mover produccion al repo nuevo y VERIFICAR que responde
+gcloud run deploy rag-api --image=.../rag/rag-api:<tag> --region=southamerica-east1 \
+  --no-traffic --tag=repo2          # probar primero, ver §6.b
+gcloud run services update-traffic rag-api --region=southamerica-east1 --to-latest
+
+# 4. recien ahora, borrar el viejo entero
+gcloud artifacts repositories delete cloud-run-source-deploy --location=southamerica-east1
+```
+
+Resultado, **verificado y no estimado**: `13,61 GB → 0,570 GB` (13 archivos), o sea
+0,070 GB facturables sobre el free tier de 0,5 GB = **USD 0,007/mes**. Y el número
+del repo nuevo es exacto de entrada, sin lag, porque nunca tuvo capas huérfanas.
+
+⚠️ **Invertir el orden tira el servicio abajo.** Borrar el repositorio mientras la
+revisión activa apunta a una imagen suya no rompe la instancia que ya está corriendo
+—la imagen está bajada— pero el próximo arranque en frío falla al no poder hacer el
+pull. Se cae cuando Cloud Run recicla, o sea más tarde y sin relación aparente con
+el borrado.
 
 ### Las capas NO se comparten entre builds
 

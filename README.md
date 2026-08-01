@@ -52,16 +52,24 @@ API de productos ─────────────────────
 
 ## Evaluación
 
-Un RAG sin medición es una demo. Este tiene un **golden set de 30 casos** y un harness
+Un RAG sin medición es una demo. Este tiene un **golden set de 35 casos** y un harness
 que lo corre contra el sistema real.
 
-| Tipo de caso | Qué mide |
-|---|---|
-| Documentos (11) | Recuperación y respuesta sobre las políticas |
-| Difíciles (9) | Condicional numérico, síntesis entre documentos, premisa falsa del usuario, vocabulario fuera del corpus, casi-negativos |
-| Catálogo (4) | Agregación (`MAX`), aritmética, filtro por presupuesto, regla de sin-stock — lo que un retrieval **no puede** contestar |
-| Multi-turno (4) | Referencia elíptica, contexto arrastrado y un caso con el **historial falsificado** por el cliente |
-| Negativos (2) | Que el bot sepa decir que no |
+Por **origen de la respuesta** — de dónde tiene que salir el dato. Suman 35:
+
+| Origen | n | Qué mide |
+|---|---|---|
+| Documentos | 27 | Recuperación y respuesta sobre las políticas |
+| Catálogo | 5 | Agregación (`MAX`), aritmética, filtro por presupuesto, regla de sin-stock — lo que un retrieval **no puede** contestar |
+| Fuera de alcance | 3 | Que el bot sepa decir que no |
+
+Y tres etiquetas que **cruzan** las categorías de arriba, no son un grupo aparte:
+
+| Etiqueta | n | Qué ejercita |
+|---|---|---|
+| Difícil | 22 | Condicional numérico, premisa falsa del usuario, vocabulario fuera del corpus, casi-negativos |
+| Multi-turno | 5 | Referencia elíptica, contexto arrastrado y un caso con el **historial falsificado** por el cliente |
+| Síntesis | 2 | Exige que lleguen TODAS las fuentes, no una |
 
 Cinco métricas, cada una tapando el punto ciego de la anterior:
 
@@ -83,7 +91,8 @@ Y una métrica sobre el **instrumento**, no sobre el sistema: **`volatilidad`** 
 casos cambian de veredicto entre dos pasadas idénticas. El rango del promedio no alcanza —
 dos flips en direcciones opuestas se cancelan y el promedio queda clavado mientras el
 benchmark tiembla. Medido acá: rango del juez 0.05, que se lee sólido, con 3 de 30 casos
-flipeando.
+flipeando — cifra tomada **cuando el set tenía 30 casos**, antes de sumar los 5 duros; no
+se volvió a medir la volatilidad sobre los 35.
 
 ```bash
 python eval/run_eval.py --solo-retrieval        # sin LLM: CERO cuota, segundos
@@ -187,6 +196,21 @@ Un número sin sus límites es marketing. Estos están medidos, no supuestos:
   flipear**, así que el `0/30` de volatilidad no distingue "el juez es estable" de "no hay
   margen para moverse". Un benchmark que se aprueba entero dejó de informar. El próximo paso
   útil no es subir una métrica: es escribir casos que hoy fallen.
+  **Se escribieron, y uno falla.** Con los 5 casos duros agregados, el golden set pasó a 35
+  y la última corrida da **34/35** (`juez_puntaje_promedio` 0.986, `answer_similarity` 0.835).
+  El que no pasa es este:
+
+  > *"Encargué un mueble a medida y vivo en Córdoba. ¿Cuánto adelanto, cuánto tarda y me lo
+  > entregan armado?"* → **PARCIAL**: *"omite responder si el mueble se entrega armado"*.
+
+  Lo interesante es **de quién es la culpa**, y las métricas lo dicen sin ambigüedad:
+  `retrieval_hit_rate` 1.0, `seccion_hit_rate` 1.0 y `dato_hit_rate` 1.0 en esa corrida
+  significan que **la información llegó al contexto**. No es un fallo de recuperación: el
+  LLM contestó dos de las tres sub-preguntas y se comió la tercera. Es el **prompt** el que
+  no fuerza a cubrir preguntas multi-parte.
+  Que la falla se pueda atribuir a la generación y no al retrieval —sin discutirlo, leyendo
+  tres números— es el argumento a favor de tener métricas a distinto grano. Y el benchmark
+  volvió a informar: ya no dice "todo perfecto", señala dónde mirar.
 - **El umbral de relevancia no evita alucinaciones.** Calibrado contra el golden set, los
   grupos **se solapan**: una pregunta fuera de alcance puntúa 0.568, más alto que 14 de las
   22 legítimas. No existe umbral que los separe. Lo que evita las invenciones es el
@@ -215,6 +239,10 @@ Un número sin sus límites es marketing. Estos están medidos, no supuestos:
   este cambio es SILENCIOSO — un encoder que devuelve vectores parecidos-pero-no-iguales no
   rompe nada, solo cambia qué chunk queda primero. El golden set no servía de gate: está
   saturado en 1.0, así que no puede detectar una regresión chica.
+  Cerrada la migración, el eval completo **con juez** confirmó que tampoco se movió nada de
+  punta a punta: `retrieval_hit_rate`, `seccion_hit_rate` y `dato_hit_rate` los tres en 1.0.
+  El gate fue el test de paridad; el eval es la confirmación, no al revés — y la distinción
+  importa porque el eval solo puede decir "no vi nada", que no es lo mismo que "no pasó nada".
   **Medido después en Cloud Run**, con un A/B de dos revisiones sin tráfico arrancando en
   frío en la misma región: **33,24 s → 15,70 s**. El tiempo en caliente no se movió, y tenía
   que ser así — el cache de respuestas corta antes de llegar al encoder.

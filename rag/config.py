@@ -72,6 +72,19 @@ EMBEDDING_MAX_SEQ = 128
 # contra 0,08 s del encode. Se genera con `python scripts/export_onnx.py`.
 ONNX_MODEL_DIR = Path(os.getenv("ONNX_MODEL_DIR", "./models/onnx")).resolve()
 
+# ─── Precalentado ─────────────────────────────────────────────────────────────
+# Si está en true, el arranque carga el modelo, Chroma, BM25 y el cliente de Gemini
+# ANTES de aceptar tráfico, en vez de dejarlo para la primera petición real.
+#
+# Medido en Cloud Run: el contenedor levantaba y `/health` respondía en 3 ms, pero
+# el primer `POST /ask` tardaba 10.685 ms —~9,9 s eran esa carga perezosa—. Peor
+# todavía con el keepalive: mantenía la instancia viva pero VACÍA, porque `/health`
+# no toca nada de eso, así que el primer visitante real pagaba igual.
+#
+# Se apaga en los tests (ver `tests/conftest.py`) y conviene apagarlo en local con
+# `--reload`: recargar 465 MB en cada cambio de código hace insufrible iterar.
+WARMUP_AL_ARRANCAR = os.getenv("WARMUP_ON_STARTUP", "true").strip().lower() == "true"
+
 # ─── Chunking ─────────────────────────────────────────────────────────────────
 CHUNK_SIZE_WORDS = 80
 CHUNK_OVERLAP_WORDS = 15

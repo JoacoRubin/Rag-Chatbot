@@ -13,23 +13,93 @@ import logging
 import secrets
 import time
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from rag import config, generation
+from rag import catalog, config, embeddings, generation, retrieval
 
 from . import ratelimit
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("rag-api")
 
+
+# ─── Precalentado: la carga pesada la paga el arranque, no el primer visitante ─
+def precalentar() -> None:
+    """
+    Carga por adelantado todo lo que está detrás de `lru_cache`.
+
+    Medido en Cloud Run: el contenedor levantaba y `GET /health` respondía en
+    **3 ms**, pero el primer `POST /ask` tardaba **10.685 ms** — ~9,9 s de esa
+    inicialización perezosa. Y el keepalive no ayudaba: mantenía la instancia viva
+    pero VACÍA, porque `/health` no toca ninguna de estas piezas. Se pagaba por
+    mantener despierto a alguien que seguía durmiendo.
+
+    Hacerlo en el arranque aprovecha que Cloud Run asigna CPU durante el startup
+    (este servicio tiene `--cpu-boost`), que el contenedor no recibe tráfico hasta
+    estar listo, y que el keepalive pasa a sostener una instancia COMPLETA.
+
+    **Ninguna etapa puede tumbar el arranque.** Precalentar es una optimización,
+    no un requisito: si Chroma está corrupta o Gemini sin cuota, el servicio tiene
+    que levantar igual y volver al comportamiento perezoso. Un warmup que propaga
+    la excepción convierte una degradación de latencia en una caída total.
+
+    Las etapas se resuelven acá adentro y no en una constante de módulo a
+    propósito: así se leen del módulo en cada llamada y los tests pueden sustituir
+    una para comprobar justamente que su fallo no rompe nada.
+    """
+    etapas = (
+        ("modelo ONNX", embeddings._sesion),
+        ("coleccion Chroma", retrieval._corpus),
+        ("indice BM25", retrieval._bm25),
+        ("huella del corpus", retrieval.huella_corpus),
+        ("cliente Gemini", generation._cliente),
+        # El catálogo es el único que sale a la red (API externa en Render). Va
+        # último porque es el que más puede tardar y el único cuyo fallo es
+        # esperable en operación normal.
+        ("catalogo", catalog.fetch),
+    )
+
+    t_total = time.perf_counter()
+    for nombre, cargar in etapas:
+        t0 = time.perf_counter()
+        try:
+            cargar()
+            logger.info("warmup: %s listo (%.0f ms)", nombre,
+                        (time.perf_counter() - t0) * 1000)
+        except Exception as e:
+            # Se loguea el detalle del lado del servidor y se sigue. Sin esta
+            # línea el warmup podría dejar de funcionar y el único síntoma sería
+            # latencia: nadie lo notaría hasta medir el cold start de nuevo.
+            logger.warning("warmup: %s FALLO (%.0f ms): %s — queda perezoso",
+                           nombre, (time.perf_counter() - t0) * 1000, e)
+
+    logger.info("warmup: completo (%.0f ms)", (time.perf_counter() - t_total) * 1000)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    El flag se consulta ACÁ y no dentro de `precalentar()` para que los tests
+    puedan invocar el precalentado de verdad mientras el arranque de la app —el
+    que usa `TestClient` como context manager— no cargue 465 MB en cada test.
+    """
+    if config.WARMUP_AL_ARRANCAR:
+        precalentar()
+    else:
+        logger.info("warmup: desactivado (WARMUP_ON_STARTUP=false)")
+    yield
+
+
 app = FastAPI(
     title="RAG Portfolio API",
     description="Responde preguntas usando documentos propios como fuente de verdad.",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 

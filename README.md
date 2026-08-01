@@ -186,8 +186,15 @@ Un número sin sus límites es marketing. Estos están medidos, no supuestos:
   grupos **se solapan**: una pregunta fuera de alcance puntúa 0.568, más alto que 14 de las
   22 legítimas. No existe umbral que los separe. Lo que evita las invenciones es el
   *grounding* del prompt; el umbral es un ahorro de cuota.
-- **Rate limit por instancia.** Con `RATE_LIMIT_BACKEND=memory` y `maxScale=3`, el límite
-  efectivo por IP es hasta 3× el configurado. Hay backend distribuido (Firestore) opt-in.
+- **El rate limit es exacto solo porque el servicio corre en UNA instancia.** El contador
+  vive en memoria, así que con `maxScale=3` el límite efectivo por IP era hasta 3× el
+  configurado: cada instancia llevaba su propia cuenta. Se resolvió fijando `maxScale=1`
+  en Cloud Run, no agregando un contador distribuido — el contador simple no estaba mal,
+  estaba mal el supuesto de que corría solo. Hay backend Firestore opt-in
+  (`RATE_LIMIT_BACKEND=firestore`) para cuando una instancia deje de alcanzar.
+  **La contrapartida es que la correctitud ahora depende de una config de infraestructura
+  que no vive en el repo**: subir `maxScale` sin cambiar el backend rompe el límite en
+  silencio, y ningún test lo ve.
 - **El corpus es chico y limpio** (5 documentos, sin contradicciones). Sobre eso el sistema
   da ~100% y el benchmark deja de informar: lo que falta no son más preguntas, es un corpus
   más sucio.

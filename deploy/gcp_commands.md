@@ -152,3 +152,30 @@ token con `RAG_REQUIRE_AUTH=true`.
   mano con este documento. Un Terraform sería la mejora real.
 - El bucket de Cloud Storage para los documentos (idea original del Sprint 5)
   nunca se usó: la ingesta se hornea en la imagen vía `COPY chroma_db/`.
+
+## Escalado: `maxScale=1` NO es arbitrario
+
+```bash
+gcloud run services update rag-api --region=southamerica-east1 --max-instances=1
+```
+
+El servicio está fijado en **una instancia a propósito**, y no por costo: el rate
+limit por IP usa un contador **en memoria**, así que con más de una instancia cada
+una lleva su propia cuenta y el límite efectivo se multiplica por la cantidad de
+instancias. Se midió en producción con `maxScale=3`: el límite real era 3× el
+configurado.
+
+Se arregló el SUPUESTO (que corría en una sola instancia) en vez del contador. No
+hace falta un sistema distribuido para sostener una escala que este servicio no
+tiene, y un contador compartido cuesta una escritura + una lectura por request en
+el camino crítico.
+
+⚠️ **Si alguna vez hay que subir `maxScale`, hay que pasar `RATE_LIMIT_BACKEND` a
+`firestore` EN EL MISMO CAMBIO.** El backend distribuido ya está escrito y testeado
+(`api/ratelimit.py`), pero requiere habilitar la API de Firestore, crear la base
+—la ubicación es PERMANENTE— y darle `roles/datastore.user` a la service account.
+Sin eso, `RATE_LIMIT_BACKEND=firestore` degrada a memoria en silencio (ver
+`api/main.py::_limite_ok`) y deja creyendo que hay protección distribuida.
+
+Este invariante NO está cubierto por ningún test: vive en la configuración de
+Cloud Run, no en el repo.

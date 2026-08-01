@@ -107,6 +107,14 @@ MMR_LAMBDA = 0.6
 # Backend del limitador: 'memory' (por instancia, gratis, default) o 'firestore'
 # (distribuido entre instancias). Se elige por env RATE_LIMIT_BACKEND para no
 # atar el local a GCP: en local queda en memoria; el deploy puede optar a Firestore.
+#
+# ⚠️ INVARIANTE QUE NO VIVE EN ESTE REPO: con 'memory', el límite es exacto SOLO
+# si Cloud Run corre UNA instancia. El servicio está fijado en `maxScale=1` justo
+# por eso. Si alguien lo sube sin pasar este backend a 'firestore', el límite por
+# IP se multiplica por la cantidad de instancias EN SILENCIO —cada una lleva su
+# propia cuenta— y ningún test lo ve, porque la config de escalado no está acá.
+# Se eligió arreglar el supuesto (una instancia) antes que el contador: no hace
+# falta un sistema distribuido para sostener una escala que este servicio no tiene.
 RATE_LIMIT_BACKEND = os.getenv("RATE_LIMIT_BACKEND", "memory").strip().lower()
 
 # ─── Token de servicio ────────────────────────────────────────────────────────

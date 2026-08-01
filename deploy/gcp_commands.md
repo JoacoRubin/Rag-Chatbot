@@ -45,12 +45,52 @@ la necesita. Si se borra ese archivo, gcloud cae al `.gitignore` —que sí igno
 # AGREGA o actualiza, preservando el resto
 gcloud run services update rag-api \
   --region=southamerica-east1 \
-  --update-env-vars RAG_API_KEY=<token>
+  --update-env-vars COLLECTION_NAME=hermanos-jota
 ```
 
 🚨 **Nunca uses `--set-env-vars` sobre este servicio.** Esa flag REEMPLAZA todas
 las variables: borraría `COLLECTION_NAME`, `CATALOG_API_URL` y —lo peor— la
 referencia de `GEMINI_API_KEY` a Secret Manager, dejando el servicio sin LLM.
+
+🚨 **Ningún secreto va como env var en claro.** `RAG_API_KEY` vivía así y era
+legible con solo permiso de lectura del proyecto: aparecía en
+`gcloud run services describe`, en la consola y en los logs de auditoría. El
+problema de fondo no era la exposición —ese token solo da cuota, no datos— sino
+que lo volvía **difícil de rotar**: había que tocar la config del servicio y
+coordinar con el backend que lo consume. Un secreto caro de rotar termina no
+rotándose nunca.
+
+```bash
+# Crear el secreto (una vez)
+printf '%s' '<token>' | gcloud secrets create rag-api-key \
+  --data-file=- --replication-policy=automatic
+
+# Permiso a la service account del servicio
+gcloud secrets add-iam-policy-binding rag-api-key \
+  --member="serviceAccount:505192322875-compute@developer.gserviceaccount.com" \
+  --role="roles/secretmanager.secretAccessor"
+
+# Sacarlo de las env vars y engancharlo desde Secret Manager
+gcloud run services update rag-api \
+  --region=southamerica-east1 \
+  --remove-env-vars RAG_API_KEY \
+  --update-secrets RAG_API_KEY=rag-api-key:latest
+```
+
+⚠️ `--update-secrets` AGREGA preservando el resto. `--set-secrets` REEMPLAZA
+todos los mapeos y dejaría al servicio sin `GEMINI_API_KEY`. Es la misma trampa
+que con las env vars, un nivel más abajo.
+
+**Rotar de acá en más es una línea** (y no requiere redeploy si la referencia es
+`:latest`, aunque sí reiniciar las instancias para que la relean):
+
+```bash
+printf '%s' '<token-nuevo>' | gcloud secrets versions add rag-api-key --data-file=-
+```
+
+El token sigue siendo el mismo que antes de la migración: **mover no es rotar**.
+Rotarlo de verdad exige coordinar con el backend de Hermanos Jota, que lo manda en
+cada request; cambiarlo de un lado solo le corta el carril de servicio.
 
 Variables actuales:
 
@@ -60,7 +100,7 @@ Variables actuales:
 | `COLLECTION_NAME` | `hermanos-jota` |
 | `CATALOG_API_URL` | backend de la mueblería, `/api/productos` |
 | `CATALOG_IMAGE_BASE` | sitio público de la tienda (Netlify) |
-| `RAG_API_KEY` | token de servicio (ver `CLAUDE.md`) |
+| `RAG_API_KEY` | Secret Manager (`rag-api-key`) — token de servicio, ver `CLAUDE.md` |
 
 `CATALOG_IMAGE_BASE` apunta al **sitio**, no al backend: la API de productos devuelve
 `imagenUrl` relativa (`/images/X.png`) y esa ruta solo existe en el sitio público

@@ -124,6 +124,12 @@ fue `CHUNK_MIN_WORDS`, y `MMR_LAMBDA` quedó donde estaba.
   transcripción rotulada y no como turnos `role: model`. Mínimo privilegio: el cliente no
   puede escribir las líneas del asistente.
 - **Saneado del catálogo** — es la única fuente del prompt que no controlamos.
+- **Costo acotado por política, no por buena memoria** — cada `deploy --source` deja una
+  imagen de 0,88 GB en Artifact Registry y nadie las borra: llegaron a acumularse 15
+  (12,86 GB) con una sola en uso. Hay una cleanup policy que retiene 1 versión, y la regla
+  `Keep` no está por el rollback sino para que el propio `delete-old` (>30 d) no borre la
+  imagen en producción de un servicio que hace un mes que no se redeploya. Un presupuesto
+  de GCP **avisa pero no frena**: el tope de daño real es `maxScale=1`.
 
 ## Setup local
 

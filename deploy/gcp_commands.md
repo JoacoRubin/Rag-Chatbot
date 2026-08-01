@@ -185,6 +185,174 @@ token con `RAG_REQUIRE_AUTH=true`.
 
 ---
 
+## 7. Costo: limpieza de Artifact Registry
+
+**Cada `gcloud run deploy --source .` deja una imagen nueva en Artifact Registry, y
+nadie las borra.** Al 2026-08-01 había **15 imágenes acumuladas = 12,86 GB**, de las
+cuales **una sola estaba en uso**. Las otras 14 eran cadáveres de deploys viejos.
+
+Eso es lo que produjo el primer cargo real del proyecto ($0,08 en julio). No es un
+gasto puntual: es una fuga que **crece ~$0,08/mes por cada deploy, para siempre**.
+
+| Concepto | Valor |
+|---|---|
+| Free tier de Artifact Registry | 0,5 GB |
+| Precio del excedente | $0,10 / GB / mes |
+| 12,86 GB acumulados | ~$1,24 / mes si no se toca |
+
+### La política (ya aplicada)
+
+```bash
+gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+  --location=southamerica-east1 --policy=cleanup-policy.json --no-dry-run
+```
+
+```json
+[
+  { "name": "keep-minimum-1", "action": { "type": "Keep" },
+    "mostRecentVersions": { "keepCount": 1 } },
+  { "name": "delete-untagged", "action": { "type": "Delete" },
+    "condition": { "tagState": "UNTAGGED", "olderThan": "3d" } },
+  { "name": "delete-old", "action": { "type": "Delete" },
+    "condition": { "olderThan": "30d" } }
+]
+```
+
+⚠️ **Las reglas `Keep` GANAN sobre las `Delete`.** Por eso `keep-minimum-1` es la
+red de seguridad: pase lo que pase con las otras dos reglas, la imagen que Cloud Run
+está sirviendo NUNCA se borra. Sin esa regla, `delete-old` (>30 d) borraría la imagen
+en producción de un servicio que hace un mes que no se redeploya, y el próximo cold
+start fallaría.
+
+⚠️ **`keepCount: 1` significa que NO hay rollback.** Es una decisión consciente: con
+0,88 GB por imagen y 0,5 GB de free tier, cada versión extra retenida se paga. Si un
+deploy sale mal, se rebuildea desde git. Para subir a 3 (y recuperar rollback a costa
+de ~$0,17/mes más), cambiar `keepCount` en `deploy/cleanup-policy.json` y reaplicar.
+
+⚠️ **`--no-dry-run` es lo que la vuelve real.** Sin esa flag la política se guarda
+pero solo *reporta* en los logs lo que borraría, sin borrar nada. Verificar con:
+
+```bash
+gcloud artifacts repositories describe cloud-run-source-deploy \
+  --location=southamerica-east1 --format="value(cleanupPolicyDryRun)"
+# vacío/False = está borrando de verdad
+```
+
+### Borrado manual (el arrastre inicial)
+
+La política no retroactiva el pasado de golpe, así que las 14 viejas se borraron a
+mano. **Nunca borrar sin antes averiguar cuál sirve tráfico**:
+
+```bash
+gcloud run services describe rag-api --region=southamerica-east1 \
+  --format="value(spec.template.spec.containers[0].image)"
+
+gcloud artifacts docker images delete <IMAGEN>@sha256:<digest> --delete-tags --quiet
+```
+
+⚠️ **Borrar una imagen inutiliza las revisiones viejas de Cloud Run que la
+referencian**: siguen listadas, pero no pueden levantar instancias. El rollback a
+esas revisiones deja de existir. Es irreversible.
+
+### El tamaño reportado NO baja al instante
+
+Después de borrar las 14, `repositories list` seguía mostrando 12,86 GB y quedaban
+141 archivos por 12,56 GB. **No es un error**: Artifact Registry recolecta las capas
+huérfanas de forma asincrónica (hasta ~24 h). La facturación sigue al tamaño real,
+no al reporte cacheado. Verificar al día siguiente:
+
+```bash
+gcloud artifacts repositories list --format="table(name,sizeBytes)"
+```
+
+### Las capas NO se comparten entre builds
+
+Intuición razonable y equivocada: uno espera que la capa de `torch` (417,9 MB, idéntica
+en todos los builds) se guarde una sola vez. **No pasa.** Los números:
+
+| Medición | Valor |
+|---|---|
+| Una imagen (manifest, comprimido) | **0,88 GB** en 12 capas |
+| 15 imágenes, si nada se compartiera | 13,2 GB |
+| 15 imágenes, medido real | **12,86 GB** |
+
+Apenas 0,34 GB de ahorro en 14 imágenes. **Cada deploy guarda 0,88 GB enteros de nuevo.**
+
+¿Por qué? Cloud Build corre en máquinas limpias sin cache local, y `pip install` no es
+determinístico byte a byte (timestamps, metadata, `.pyc`). La capa resultante tiene un
+digest distinto en cada build, y Artifact Registry deduplica por digest.
+
+**Corolario importante**: reordenar el `Dockerfile` para poner las deps antes del código
+—la optimización obvia— **no deduplica nada por sí sola**. Haría falta cache de build
+explícita (`--cache-from` o Kaniko). Sin eso, el reordenamiento acelera builds locales
+y nada más.
+
+Desglose de las capas (`docker manifest` de la imagen activa):
+
+```
+417,9 MB  torch (CPU-only, ya optimizado)
+226,2 MB  deps de pip install -e . (chromadb, sentence-transformers…)
+210,0 MB  modelo de embeddings horneado
+ 29,4 MB  python:3.11-slim
+ 13,8 MB  base debian
+ ~1,4 MB  código + chroma_db
+```
+
+### Costo esperado y camino a cero
+
+| Escenario | Storage | Facturable | Costo/mes |
+|---|---|---|---|
+| Sin política (15 imágenes) | 12,86 GB | 12,36 GB | ~$1,24 |
+| `keepCount: 3` | 2,64 GB | 2,14 GB | ~$0,21 |
+| **`keepCount: 1` (actual)** | **0,88 GB** | **0,38 GB** | **~$0,04** |
+| Imagen < 0,5 GB | < 0,5 GB | 0 | **$0** |
+
+El último renglón exige recortar ~0,4 GB, y los candidatos son `torch` (418 MB) + el
+modelo horneado (210 MB): el 71 % de la imagen. La salida sería **ONNX Runtime** en vez
+de `sentence-transformers` — mismo modelo MiniLM, mismos pesos, sin torch, y `chromadb`
+**ya trae onnxruntime instalado** (su embedding function por defecto es MiniLM en ONNX).
+
+**No se hizo, y la razón importa**: obliga a re-ingestar el corpus y re-validar el golden
+set. Cambiar el motor de embeddings por 4 centavos es optimizar la métrica equivocada. El
+argumento real a favor es otro: **el cold start de ~35 s es mayormente importar torch**, y
+eso lo paga el visitante de la demo. Si alguna vez se encara, que sea por el cold start.
+
+## 8. Alertas de presupuesto
+
+Ya existen dos, y **cubren de sobra** (verificado 2026-08-01):
+
+| Nombre | Monto | Alcance | Umbrales |
+|---|---|---|---|
+| `$1 Alerta de presupuesto mensual` | USD 1 | toda la cuenta de facturación | 50 / 90 / 100 / 150 % |
+| `alerta-rag-hj` | USD 5 | `projects/505192322875` | 50 / 90 / 100 % |
+
+La de USD 1 dispara su primer aviso en **USD 0,50** — muy por debajo de cualquier
+desvío relevante para este proyecto. No hace falta ninguna más: un tercer presupuesto
+solapado solo agrega mails, no información.
+
+```bash
+gcloud billing budgets list --billing-account=01CB2B-270C8A-110680
+```
+
+🚨 **Un presupuesto de GCP es una ALERTA, no un TOPE.** Avisa; no frena nada. Se puede
+tener un budget de USD 1 y gastar USD 500 — GCP manda mails mientras se gastan. **No
+existe un botón de "no me cobres más de X".**
+
+El único freno real es un kill-switch (budget → Pub/Sub → Cloud Function que deshabilita
+el billing del proyecto). **Deliberadamente NO se implementó**: deshabilitar el billing
+apaga el proyecto entero. Para una pieza de portfolio en búsqueda laboral, que un
+reclutador entre y encuentre el servicio muerto es peor que pagar unos dólares.
+
+### Cuál es el tope de daño real
+
+No es el rate limit —es por IP y se esquiva con IPs distintas—: es **`maxScale=1`**.
+Con una sola instancia, el peor caso es "lento para todos", no "carísimo". El free tier
+de Cloud Run (180.000 vCPU-s/mes ÷ 2 vCPU = 90.000 s de instancia) alcanza para unas
+**6.500 preguntas mensuales** a ~13 s cada una. Ver §"Escalado: `maxScale=1` NO es
+arbitrario" — ese valor sostiene dos invariantes a la vez: el rate limit y el costo.
+
+---
+
 ## Pendiente / no hecho
 
 - **Nada de esto está versionado como infraestructura.** Los jobs de Scheduler y

@@ -121,19 +121,37 @@ def _es_cuota_diaria(e: Exception) -> bool:
 
 def _es_transitorio(e: Exception) -> bool:
     """
-    True si vale la pena reintentar: el proveedor dijo "ahora no".
+    True si vale la pena reintentar: no llegamos a medir nada.
 
-    Son las tres formas en que lo dice: un 429 de cuota agotada, un 503 porque el
-    modelo está saturado, o una conexión que vence el timeout. Ninguna es un
-    defecto del RAG —no miden lo que el benchmark quiere medir— y las tres se
-    arreglan volviendo a intentar.
+    Dos familias, y conviene no confundirlas aunque se traten igual:
+      - el proveedor dijo "ahora no" — 429 de cuota, 503 por saturación, timeout;
+      - **la petición nunca salió de acá** — la resolución DNS falló.
+
+    Ninguna es un defecto del RAG, así que ninguna mide lo que el benchmark
+    quiere medir, y las dos se arreglan volviendo a intentar.
+
+    Los fallos de red entraron a esta lista después de tumbar dos corridas reales
+    seguidas, en los casos 25 y 14: once minutos y ~50 llamadas al LLM tiradas
+    cada vez por un parpadeo de DNS de un segundo. El texto de ese error —
+    `[Errno 11001] getaddrinfo failed`— no contiene "429", ni "503", ni "timeout",
+    **ni siquiera "connection"**, así que se propagaba como si fuera una API key
+    inválida. Y el daño no se ve como un error: se ve como una corrida corta, que
+    reporta métricas sobre una muestra parcial con exactamente el mismo formato
+    que una corrida buena.
+
+    Cada sistema le pone otro nombre al mismo fallo y el harness corre en los dos
+    (Windows en local, Linux en el contenedor), así que van las variantes de ambos.
     """
     if _es_cuota_diaria(e):
         return False
     texto = str(e).lower()
-    return any(s in texto for s in
-               ("429", "resource_exhausted", "503", "unavailable", "overloaded",
-                "timed out", "timeout", "connection"))
+    return any(s in texto for s in (
+        # El proveedor dijo "ahora no"
+        "429", "resource_exhausted", "503", "unavailable", "overloaded",
+        "timed out", "timeout", "connection",
+        # La petición nunca salió: DNS y red
+        "getaddrinfo", "name resolution", "name or service not known",
+        "network is unreachable", "temporarily unavailable", "11001"))
 
 
 def _reintentar(fn, intentos: int = 6, dormir=time.sleep):

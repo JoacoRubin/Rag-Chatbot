@@ -162,7 +162,7 @@ api/       main.py — FastAPI: POST /ask, /ask/stream, GET /health
 api/static index.html — chat web servido desde la misma API (sin CORS)
 scripts/   run_ingest · query · ask                    (entry points de CLI)
 eval/      golden set · métricas · LLM-as-judge · catálogo congelado
-tests/     294 tests (pytest) — incluye integración HTTP y el JS del front
+tests/     296 tests (pytest) — incluye integración HTTP y el JS del front
 ```
 
 Los tests del frontend corren el `<script>` de `index.html` con un DOM mínimo desde node,
@@ -205,12 +205,24 @@ Un número sin sus límites es marketing. Estos están medidos, no supuestos:
 
   Lo interesante es **de quién es la culpa**, y las métricas lo dicen sin ambigüedad:
   `retrieval_hit_rate` 1.0, `seccion_hit_rate` 1.0 y `dato_hit_rate` 1.0 en esa corrida
-  significan que **la información llegó al contexto**. No es un fallo de recuperación: el
-  LLM contestó dos de las tres sub-preguntas y se comió la tercera. Es el **prompt** el que
-  no fuerza a cubrir preguntas multi-parte.
-  Que la falla se pueda atribuir a la generación y no al retrieval —sin discutirlo, leyendo
-  tres números— es el argumento a favor de tener métricas a distinto grano. Y el benchmark
-  volvió a informar: ya no dice "todo perfecto", señala dónde mirar.
+  significan que **la información llegó al contexto**. No fue un fallo de recuperación: el
+  LLM contestó dos de las tres sub-preguntas y se comió la tercera. Era el **prompt**.
+  Poder atribuir la falla a la generación y no al retrieval —sin discutirlo, leyendo tres
+  números— es el argumento entero a favor de tener métricas a distinto grano.
+  **Arreglado**: la instrucción del sistema pedía respuestas *"claras y concisas"* y nada
+  más, y ante una pregunta de tres partes ser conciso se resuelve callando las que sobran.
+  Se agregó una regla de COBERTURA que obliga a repasar la pregunta antes de cerrar y a
+  decir explícitamente si de alguna parte no hay dato. El caso pasó a CORRECTA (`sim` 0.77
+  → 0.86) y la corrida completa volvió a **35/35**.
+- **El eval vuelve a estar saturado, y esta vez se sabe por qué.** Arreglar el prompt
+  devolvió el golden set a 35/35: el margen que habían abierto los 5 casos duros se cerró
+  en cuanto el defecto que exponían quedó resuelto. Es el ciclo sano —el benchmark señaló,
+  se arregló, el benchmark dejó de señalar— pero deja al instrumento otra vez sin capacidad
+  de informar, y por las mismas razones de siempre.
+  Y hay una medición del instrumento que conviene no tapar: **dos corridas idénticas tras
+  el arreglo dieron `juez_puntaje` 0.971 y 1.0** — un caso flipeando. Esa volatilidad no la
+  causó el cambio, es la de siempre, pero significa que **una sola corrida no distingue una
+  regresión chica del ruido**. Ninguna decisión debería tomarse con una pasada sola.
 - **El umbral de relevancia no evita alucinaciones.** Calibrado contra el golden set, los
   grupos **se solapan**: una pregunta fuera de alcance puntúa 0.568, más alto que 14 de las
   22 legítimas. No existe umbral que los separe. Lo que evita las invenciones es el

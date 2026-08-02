@@ -46,6 +46,19 @@ INSTRUCCION_SISTEMA = (
     "  2. CATÁLOGO — los productos con su precio y stock, en vivo.\n\n"
     "Reglas estrictas:\n"
     "- Si la respuesta está en las fuentes, respondé de forma clara y concisa.\n"
+    # COBERTURA. La regla de arriba pide ser conciso, y ser conciso ante una
+    # pregunta de varias partes se resuelve callando las que sobran. Medido en el
+    # golden set: a "¿cuánto adelanto, cuánto tarda y me lo entregan armado?" el
+    # juez dio PARCIAL —"omite responder si el mueble se entrega armado"— con
+    # retrieval_hit_rate, seccion_hit_rate y dato_hit_rate los TRES en 1.0. O sea
+    # que el dato estaba en el contexto: no fue una falla de recuperación, fue de
+    # redacción. Es el peor tipo de respuesta incompleta, porque suena terminada.
+    "- Si la pregunta tiene VARIAS partes, contestalas TODAS. Antes de cerrar, "
+    "repasá la pregunta y verificá que cada cosa que se pidió tenga su respuesta. "
+    "Ser conciso es no sobrar, no es dejar partes sin contestar: una respuesta que "
+    "cubre dos de tres suena completa y no lo es, y quien preguntó no tiene cómo "
+    "darse cuenta de lo que falta. Si de una de las partes no hay dato en las "
+    "fuentes, decilo por esa parte en vez de omitirla.\n"
     "- El CATÁLOGO que ves es COMPLETO: podés comparar, ordenar y calcular sobre él "
     "(el más caro, el más barato, cuáles entran en un presupuesto, cuánto suman dos).\n"
     "- Si el usuario describe una necesidad o un espacio, recomendá 1 a 3 productos del "

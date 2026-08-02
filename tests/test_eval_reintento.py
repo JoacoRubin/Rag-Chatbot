@@ -121,6 +121,54 @@ def test_reconoce_el_modelo_saturado():
     assert run_eval._es_transitorio(saturado) is True
 
 
+def test_un_parpadeo_de_dns_no_puede_matar_la_corrida():
+    """
+    `getaddrinfo failed` es transitorio y NO lo parecía.
+
+    Tumbó dos corridas reales seguidas, en los casos 25 y 14 — once minutos de
+    reloj y ~50 llamadas al LLM tiradas cada vez, por un fallo de resolución que
+    dura un segundo. El texto del error es el problema: no contiene "429", ni
+    "503", ni "timeout", **ni siquiera "connection"**, así que caía en el `else`
+    de `_es_transitorio` y se propagaba como si fuera una API key inválida.
+
+    Es el peor perfil de bug para una herramienta de medición: no se manifiesta
+    como error del RAG sino como una corrida incompleta, y una corrida incompleta
+    da métricas sobre una muestra parcial que se leen igual que las buenas —la
+    segunda de esas corridas reportó `juez_puntaje: 1.0` sobre 13 de 35 casos—.
+    """
+    dns = OSError("[Errno 11001] getaddrinfo failed")
+    assert run_eval._es_transitorio(dns) is True
+
+    intentos = {"n": 0}
+
+    def flaky():
+        intentos["n"] += 1
+        if intentos["n"] < 2:
+            raise dns
+        return "ok"
+
+    assert run_eval._reintentar(flaky, dormir=lambda s: None) == "ok"
+    assert intentos["n"] == 2
+
+
+def test_reconoce_las_variantes_de_fallo_de_red_por_plataforma():
+    """
+    El mismo fallo se llama distinto en cada sistema, y el harness corre en
+    Windows (local) y en Linux (contenedor). Cubrir una sola forma deja la otra
+    tumbando corridas.
+    """
+    for texto in ("[Errno 11001] getaddrinfo failed",                 # Windows
+                  "[Errno -3] Temporary failure in name resolution",  # Linux
+                  "[Errno -2] Name or service not known",             # Linux
+                  "Network is unreachable"):
+        assert run_eval._es_transitorio(OSError(texto)) is True, texto
+
+    # Y el contraste que da sentido al test: un error de verdad sigue sin
+    # reintentarse. Si todo fuera transitorio, el backoff tardaría 75 segundos
+    # en darte una noticia que ya se sabía en el primer intento.
+    assert run_eval._es_transitorio(ValueError("API key inválida")) is False
+
+
 def test_el_timeout_tambien_se_reintenta():
     """Un timeout es la otra forma en que el tier gratis dice 'ahora no'."""
     intentos = {"n": 0}

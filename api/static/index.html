@@ -4,6 +4,23 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RAG Chatbot · Hermanos Jota</title>
+
+  <!-- La preview del link es lo PRIMERO que se ve cuando esto se comparte por
+       LinkedIn o WhatsApp, antes de que nadie decida si hace clic. Sin estas
+       etiquetas sale la tarjeta vacía, con la URL cruda como único texto.
+       `og:*` lo leen LinkedIn, WhatsApp, Slack y Telegram; `twitter:card` es
+       la variante de X, que ignora las de arriba. -->
+  <meta name="description" content="Chatbot RAG que responde sobre políticas de una mueblería usando los documentos como fuente de verdad, con las fuentes de cada respuesta a la vista." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="RAG Chatbot · Hermanos Jota" />
+  <meta property="og:description" content="Preguntas en lenguaje natural respondidas desde documentos propios (RAG). Retrieval híbrido, grounding y trazabilidad de fuentes." />
+  <meta name="twitter:card" content="summary" />
+
+  <!-- Favicon como data URI: sin archivo aparte y sin una petición más en el
+       arranque. El emoji va dentro de un SVG porque los navegadores no aceptan
+       un emoji suelto como icono. -->
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🪑</text></svg>" />
+
   <style>
     :root {
       --bg: #0f172a;

@@ -14,6 +14,16 @@ El corpus cargado es el de **Hermanos Jota**, una mueblería: políticas de env�
 pagos y devoluciones. Probá con *"¿Qué cubre la garantía?"* o *"¿Cuál es el sillón más caro
 del catálogo?"*. Cada respuesta incluye las **fuentes** de las que salió (trazabilidad).
 
+> ⚠️ **La demo corre en el tier gratis de Gemini: ~500 consultas por día.** Agotado el cupo,
+> `/ask` devuelve **503** con el mensaje *"El asistente alcanzó su límite de consultas del
+> día"* y se repone al día siguiente. Es el tope del plan, no una falla: el servidor no se
+> rompió, llegó a su techo — por eso responde 503 y no 500.
+> El **eval comparte esa misma cuota** y cada corrida con `--judge` se lleva ~70 consultas
+> (el 14 % del día), así que conviene no correrlo el día que se comparte el link.
+> El primer visitante después de un rato de calma puede esperar unos segundos extra: el
+> servicio escala a cero y el contenedor precalienta el modelo antes de aceptar tráfico
+> (ver *Límites conocidos*).
+
 ## Arquitectura
 
 ```

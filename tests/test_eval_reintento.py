@@ -151,6 +151,53 @@ def test_un_parpadeo_de_dns_no_puede_matar_la_corrida():
     assert intentos["n"] == 2
 
 
+def test_los_errores_de_red_se_detectan_por_TIPO_y_no_por_texto():
+    """
+    El mensaje del sistema viene TRADUCIDO al idioma del SO.
+
+    Este cortó una corrida en el caso 8, con el arreglo por substrings ya puesto:
+
+        [WinError 10054] Se ha forzado la interrupción de una conexión
+        existente por el host remoto
+
+    La lista buscaba `"connection"` y el texto dice `"conexión"`. Windows localiza
+    los errores del sistema, así que **cualquier** clasificación por texto en
+    inglés falla en una máquina que no esté en inglés — y falla en silencio,
+    tratando un corte de red como si fuera una API key inválida.
+
+    La lección es sobre el método, no sobre este error puntual: los fallos de red
+    tienen un TIPO (`OSError` y sus subclases: `ConnectionError`,
+    `ConnectionResetError`, `socket.gaierror`) y **el tipo no se traduce**. El
+    texto queda solo para lo que de verdad viaja como texto: los 429 y 503 que el
+    SDK del proveedor devuelve dentro del mensaje.
+    """
+    for e in (ConnectionResetError(
+                  "[WinError 10054] Se ha forzado la interrupción de una "
+                  "conexión existente por el host remoto"),
+              ConnectionError("connexion réinitialisée par le pair"),
+              OSError("[Errno 11001] getaddrinfo failed"),
+              TimeoutError("tiempo de espera agotado")):
+        assert run_eval._es_transitorio(e) is True, e
+
+
+def test_una_falla_de_red_envuelta_por_el_sdk_sigue_siendo_transitoria():
+    """
+    El SDK del proveedor envuelve la excepción de red en una suya.
+
+    Si solo se mira el objeto de arriba, el `OSError` original queda escondido en
+    `__cause__` y la corrida se cae igual. Recorrer la cadena cuesta tres líneas
+    y cubre el caso más probable en producción: las librerías HTTP casi nunca
+    dejan pasar la excepción cruda.
+    """
+    try:
+        try:
+            raise ConnectionResetError("[WinError 10054] conexión interrumpida")
+        except ConnectionResetError as original:
+            raise RuntimeError("fallo al generar contenido") from original
+    except RuntimeError as envuelta:
+        assert run_eval._es_transitorio(envuelta) is True
+
+
 def test_reconoce_las_variantes_de_fallo_de_red_por_plataforma():
     """
     El mismo fallo se llama distinto en cada sistema, y el harness corre en

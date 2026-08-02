@@ -162,7 +162,7 @@ api/       main.py — FastAPI: POST /ask, /ask/stream, GET /health
 api/static index.html — chat web servido desde la misma API (sin CORS)
 scripts/   run_ingest · query · ask                    (entry points de CLI)
 eval/      golden set · métricas · LLM-as-judge · catálogo congelado
-tests/     296 tests (pytest) — incluye integración HTTP y el JS del front
+tests/     298 tests (pytest) — incluye integración HTTP y el JS del front
 ```
 
 Los tests del frontend corren el `<script>` de `index.html` con un DOM mínimo desde node,
@@ -186,6 +186,18 @@ Un número sin sus límites es marketing. Estos están medidos, no supuestos:
   Conclusión práctica: una diferencia menor que el rango observado es ruido, y por eso el
   harness reporta `volatilidad` además del rango — el promedio no se mueve cuando dos casos
   flipean en direcciones opuestas.
+  **Y el harness también se rompía por su cuenta, en silencio.** Tres corridas seguidas se
+  cortaron a mitad —casos 25, 14 y 8— por fallos de red transitorios que
+  `_es_transitorio()` clasificaba como permanentes. El daño no se veía como un error: se
+  veía como una corrida corta, y una corrida corta reporta métricas sobre una muestra
+  parcial **con el mismo formato que una completa** (una informó `juez_puntaje: 1.0` sobre
+  13 de 35 casos). El primer parche —sumar `"getaddrinfo"` y compañía a la lista de
+  substrings— duró exactamente una corrida: la siguiente murió con
+  `[WinError 10054] Se ha forzado la interrupción de una conexión existente`, **traducido
+  al idioma del sistema**, contra una lista que buscaba `"connection"`. El arreglo real fue
+  cambiar de criterio: los fallos de red se detectan por **tipo** (`OSError`, `TimeoutError`,
+  recorriendo `__cause__`/`__context__` porque el SDK envuelve) y el texto queda solo para
+  lo que el proveedor manda como texto (429, 503). El tipo no se traduce.
 - **El golden set está saturado, y eso es una limitación, no un logro.** La última corrida
   dio 30/30 en el juez. Pero de los 5 casos que subieron, **solo uno fue una mejora del
   sistema** (el multi-hop, verificado aparte con `--solo-retrieval`, sin depender del juez);
@@ -219,10 +231,11 @@ Un número sin sus límites es marketing. Estos están medidos, no supuestos:
   en cuanto el defecto que exponían quedó resuelto. Es el ciclo sano —el benchmark señaló,
   se arregló, el benchmark dejó de señalar— pero deja al instrumento otra vez sin capacidad
   de informar, y por las mismas razones de siempre.
-  Y hay una medición del instrumento que conviene no tapar: **dos corridas idénticas tras
-  el arreglo dieron `juez_puntaje` 0.971 y 1.0** — un caso flipeando. Esa volatilidad no la
-  causó el cambio, es la de siempre, pero significa que **una sola corrida no distingue una
-  regresión chica del ruido**. Ninguna decisión debería tomarse con una pasada sola.
+  Y hay una medición del instrumento que conviene no tapar: **tres corridas idénticas tras
+  el arreglo dieron `juez_puntaje` 0.971, 1.0 y 1.0** — un caso flipeando en una de tres. El
+  caso multi-parte salió CORRECTA en las tres, así que el arreglo es sólido y lo que se
+  mueve es otra cosa. Pero el 0.971 llegó primero, y por poco no manda a revisar una regla
+  que funcionaba: **una sola corrida no distingue una regresión chica del ruido**.
 - **El umbral de relevancia no evita alucinaciones.** Calibrado contra el golden set, los
   grupos **se solapan**: una pregunta fuera de alcance puntúa 0.568, más alto que 14 de las
   22 legítimas. No existe umbral que los separe. Lo que evita las invenciones es el

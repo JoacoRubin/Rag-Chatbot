@@ -130,28 +130,45 @@ def _es_transitorio(e: Exception) -> bool:
     Ninguna es un defecto del RAG, así que ninguna mide lo que el benchmark
     quiere medir, y las dos se arreglan volviendo a intentar.
 
-    Los fallos de red entraron a esta lista después de tumbar dos corridas reales
-    seguidas, en los casos 25 y 14: once minutos y ~50 llamadas al LLM tiradas
-    cada vez por un parpadeo de DNS de un segundo. El texto de ese error —
-    `[Errno 11001] getaddrinfo failed`— no contiene "429", ni "503", ni "timeout",
-    **ni siquiera "connection"**, así que se propagaba como si fuera una API key
-    inválida. Y el daño no se ve como un error: se ve como una corrida corta, que
-    reporta métricas sobre una muestra parcial con exactamente el mismo formato
-    que una corrida buena.
+    **Los fallos de red se detectan por TIPO; el texto es solo para el proveedor.**
+    Esa división no es estética, la impuso la realidad en dos pasos:
 
-    Cada sistema le pone otro nombre al mismo fallo y el harness corre en los dos
-    (Windows en local, Linux en el contenedor), así que van las variantes de ambos.
+    1. `[Errno 11001] getaddrinfo failed` tumbó dos corridas (casos 25 y 14). Su
+       texto no contiene "429", ni "503", ni "timeout", ni siquiera "connection".
+    2. Se agregaron esos substrings, y a la corrida siguiente la cortó
+       `[WinError 10054] Se ha forzado la interrupción de una conexión existente`.
+       **Windows traduce los errores del sistema al idioma del SO**: la lista
+       buscaba "connection" y el texto decía "conexión".
+
+    Clasificar fallos de red por texto en inglés falla en cualquier máquina que no
+    esté en inglés, y falla en silencio. El tipo no se traduce: `OSError` cubre
+    `ConnectionError`, `ConnectionResetError`, `socket.gaierror` y `TimeoutError`
+    en todas las plataformas y todos los idiomas.
+
+    Se recorre además la cadena de causas porque el SDK envuelve la excepción de
+    red en una suya, y ahí el `OSError` original queda escondido en `__cause__`.
+
+    Qué se juega: una corrida cortada no se ve como un error, se ve como una
+    corrida corta — y reporta métricas sobre una muestra parcial con exactamente
+    el mismo formato que una completa. La segunda de esas corridas informó
+    `juez_puntaje: 1.0` sobre 13 de 35 casos.
     """
     if _es_cuota_diaria(e):
         return False
+
+    # Por TIPO: red. Recorre `__cause__`/`__context__` porque el SDK envuelve.
+    vista, actual = set(), e
+    while actual is not None and id(actual) not in vista:
+        vista.add(id(actual))
+        if isinstance(actual, (OSError, TimeoutError)):
+            return True
+        actual = actual.__cause__ or actual.__context__
+
+    # Por TEXTO: solo lo que el proveedor manda COMO texto en el mensaje.
     texto = str(e).lower()
-    return any(s in texto for s in (
-        # El proveedor dijo "ahora no"
-        "429", "resource_exhausted", "503", "unavailable", "overloaded",
-        "timed out", "timeout", "connection",
-        # La petición nunca salió: DNS y red
-        "getaddrinfo", "name resolution", "name or service not known",
-        "network is unreachable", "temporarily unavailable", "11001"))
+    return any(s in texto for s in
+               ("429", "resource_exhausted", "503", "unavailable", "overloaded",
+                "timed out", "timeout", "connection"))
 
 
 def _reintentar(fn, intentos: int = 6, dormir=time.sleep):

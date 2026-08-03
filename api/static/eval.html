@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Evaluación del RAG · Hermanos Jota</title>
+
+  <meta name="description" content="Cómo se mide este RAG: golden set de 35 casos, tres tasas de recuperación a distinto grano, LLM-as-judge y la volatilidad del propio instrumento." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Evaluación del RAG · Hermanos Jota" />
+  <meta property="og:description" content="Golden set, LLM-as-judge y la volatilidad medida del benchmark — incluido lo que el benchmark ya no puede decir." />
+  <meta name="twitter:card" content="summary" />
+
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🪑</text></svg>" />
+
+  <style>
+    /* Mismo sistema de color que el chat: es el mismo sitio, no un anexo. */
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --card-2: #273449;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #6366f1;
+      --border: #334155;
+      --ok: #34d399;
+      --warn: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 2rem 1rem 3rem;
+    }
+    .wrap { width: 100%; max-width: 760px; }
+    header { margin-bottom: 1.6rem; }
+    .volver { color: var(--accent); text-decoration: none; font-size: 0.88rem; }
+    .volver:hover { text-decoration: underline; }
+    h1 { font-size: 1.6rem; margin: 0.7rem 0 0.4rem; }
+    h1 .tag { color: var(--accent); }
+    .sub { color: var(--muted); font-size: 0.95rem; }
+    h2 {
+      font-size: 1.08rem;
+      margin: 2.2rem 0 0.8rem;
+      padding-bottom: 0.4rem;
+      border-bottom: 1px solid var(--border);
+    }
+    p { margin-bottom: 0.9rem; font-size: 0.94rem; }
+    p.nota { color: var(--muted); font-size: 0.87rem; }
+    b { color: var(--text); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.1rem 1.3rem;
+    }
+
+    /* ── Stat tiles: las tres tasas ──────────────────────────────────────────
+       No son un gráfico de barras de un dato cada uno: son números, y el número
+       ES la figura. Cada uno viaja pegado a su denominador porque las tres se
+       calculan sobre subconjuntos distintos del set (27, 24 y 17 casos). */
+    .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.8rem; }
+    .tile { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.2rem; }
+    .tile-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    /* Figuras proporcionales (sin tabular-nums): a este tamaño los dígitos de
+       ancho fijo se ven flojos. */
+    .tile-valor { font-size: 2.1rem; font-weight: 600; line-height: 1.15; margin: 0.35rem 0 0.1rem; }
+    .tile-n { font-size: 0.83rem; color: var(--muted); }
+    .tile-que { font-size: 0.85rem; color: var(--muted); margin-top: 0.55rem; }
+    .meta { color: var(--muted); font-size: 0.82rem; margin-top: 0.9rem; }
+    .meta code, code {
+      background: var(--card-2);
+      border-radius: 5px;
+      padding: 0.1rem 0.4rem;
+      font-family: ui-monospace, monospace;
+      font-size: 0.85em;
+    }
+    .aviso {
+      border-left: 3px solid var(--warn);
+      background: var(--card);
+      border-radius: 0 8px 8px 0;
+      padding: 0.7rem 1rem;
+      font-size: 0.88rem;
+      margin-top: 0.9rem;
+    }
+
+    /* ── Tabla de composición ──────────────────────────────────────────────── */
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    caption { text-align: left; color: var(--muted); font-size: 0.85rem; padding-bottom: 0.5rem; }
+    th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    td.n { text-align: right; font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; width: 3.5rem; }
+
+    /* ── El gráfico: volatilidad del juez, tres mediciones ───────────────────
+       UNA sola serie, así que un solo color y sin leyenda (el título dice qué
+       se mide). La escala es 0–30 casos: las barras salen cortas porque el dato
+       es chico, y estirarlas al máximo observado exageraría la primera.
+       El eje vertical de la izquierda es lo que hace que la barra de 0 se lea
+       como "pegada al eje" y no como un renderizado roto. */
+    .curva { display: grid; gap: 0.85rem; padding-left: 1px; border-left: 1px solid var(--border); }
+    .fila { display: grid; grid-template-columns: 1fr; gap: 0.3rem; }
+    .fila-cabecera { display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; }
+    .fila-momento { font-size: 0.88rem; }
+    .fila-valor { font-size: 0.86rem; color: var(--muted); font-family: ui-monospace, monospace; white-space: nowrap; }
+    .pista { height: 14px; display: flex; align-items: center; }
+    /* Punta redondeada del lado del dato, cuadrada contra la línea base. */
+    .barra { height: 14px; background: var(--accent); border-radius: 0 4px 4px 0; min-width: 2px; }
+    .fila-causa { font-size: 0.85rem; color: var(--muted); }
+    .eje { font-size: 0.78rem; color: var(--muted); margin-top: 0.7rem; }
+
+    ul { margin: 0 0 0.9rem 1.1rem; font-size: 0.94rem; }
+    li { margin-bottom: 0.45rem; }
+    pre {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.9rem 1.1rem;
+      overflow-x: auto;
+      font-family: ui-monospace, monospace;
+      font-size: 0.85rem;
+      color: var(--text);
+      margin-bottom: 0.9rem;
+    }
+    footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.82rem; }
+    footer a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="volver" href="/">&larr; Volver al chat</a>
+      <h1>Evaluación <span class="tag">· cómo se mide este RAG</span></h1>
+      <p class="sub">
+        Un RAG sin medición es una demo. Estos números salen de correr un
+        <b>golden set</b> contra el sistema real — el mismo que responde en el chat.
+      </p>
+    </header>
+
+    <h2>Qué tan bien recupera</h2>
+    <p>
+      Tres tasas, cada una tapando el punto ciego de la anterior. No miden lo mismo
+      ni sobre la misma muestra: por eso cada una viaja con su denominador.
+    </p>
+    <div id="tiles" class="tiles">
+      <div class="card">Cargando las métricas publicadas…</div>
+    </div>
+    <div id="meta-retrieval"></div>
+
+    <h2>De qué está hecho el golden set</h2>
+    <p>
+      El <b>origen</b> particiona el set: dice de dónde tiene que salir la respuesta.
+      Las <b>etiquetas</b> lo cruzan — un caso de catálogo puede ser difícil y
+      multi-turno a la vez, así que no suman el total.
+    </p>
+    <div id="composicion" class="card">Cargando…</div>
+
+    <h2>Qué tan bien responde</h2>
+    <p>
+      La recuperación es la mitad del sistema. La otra mitad —lo que el LLM hace con
+      el contexto— se mide con dos señales: la <b>similitud coseno</b> contra la
+      respuesta esperada, que es barata, y un <b>LLM-as-judge</b>, que es el
+      desempate. El coseno aprueba <em>«la garantía es de 1 año»</em> contra
+      <em>«la garantía es de 5 años»</em>: mide parecido de texto, no si es cierto.
+    </p>
+    <div id="generacion" class="card">Cargando…</div>
+
+    <h2>Cuánto tiembla el instrumento</h2>
+    <p>
+      Esta métrica no mide el RAG: mide el <b>benchmark</b>. Cuenta cuántos casos
+      cambian de veredicto entre dos pasadas <em>idénticas</em>, con el mismo código
+      y el RAG en <code>temperature=0</code>. La inferencia de un LLM en servidores
+      compartidos no es determinista, y sin este número no hay forma de saber si una
+      mejora es una mejora o es ruido.
+    </p>
+
+    <div class="card">
+      <div class="curva">
+        <div class="fila">
+          <div class="fila-cabecera">
+            <span class="fila-momento">Primera medición</span>
+            <span class="fila-valor">12 de 30 casos</span>
+          </div>
+          <div class="pista"><div class="barra" style="width: 40%"></div></div>
+          <div class="fila-causa">Dos corridas idénticas discrepaban en 12 casos. El RAG estaba en <code>temperature=0</code>; el <b>juez no</b>.</div>
+        </div>
+
+        <div class="fila">
+          <div class="fila-cabecera">
+            <span class="fila-momento">Juez con <code>temperature=0</code></span>
+            <span class="fila-valor">3 de 30 casos</span>
+          </div>
+          <div class="pista"><div class="barra" style="width: 10%"></div></div>
+          <div class="fila-causa">Los 3 que quedaron no eran ruido: iban los tres en la misma dirección y por el mismo motivo.</div>
+        </div>
+
+        <div class="fila">
+          <div class="fila-cabecera">
+            <span class="fila-momento">Consigna del juez reescrita</span>
+            <span class="fila-valor">0 de 30 casos</span>
+          </div>
+          <div class="pista"><div class="barra" style="width: 0%"></div></div>
+          <div class="fila-causa">La regla penalizaba lo «no verificable» y el juez <b>nunca ve los documentos fuente</b>: se le pedía un juicio imposible con sus propios inputs.</div>
+        </div>
+      </div>
+      <p class="eje">Escala: 0 a 30 casos. Menos es mejor. Cada paso está medido, no estimado.</p>
+    </div>
+
+    <p class="nota">
+      Un detalle que conviene no tapar: esas tres cifras se tomaron con el set en
+      <b>30 casos</b>, antes de sumar los 5 duros. La volatilidad no se volvió a medir
+      sobre los 35 — hacerlo cuesta dos corridas completas con juez, o sea ~140 de las
+      500 consultas del día.
+    </p>
+
+    <h2>Lo que estos números NO dicen</h2>
+    <p>
+      Un tablero todo en verde es la parte fácil de publicar y la menos informativa.
+      Lo honesto es esto:
+    </p>
+    <ul>
+      <li>
+        <b>El golden set está saturado, y eso es una limitación, no un logro.</b> Con
+        todos los casos aprobados no queda nada que pueda fallar, así que el
+        benchmark dejó de informar: no distingue «el sistema anda» de «el examen es
+        fácil». Se le agregaron 5 casos duros para sacarlo de ahí; uno falló, expuso
+        un defecto real del prompt, se arregló — y el set volvió a saturarse. Es el
+        ciclo sano, y termina siempre en el mismo lugar.
+      </li>
+      <li>
+        <b>Una sola corrida no distingue una regresión chica del ruido.</b> Tres
+        corridas idénticas después de ese arreglo dieron 0,971 · 1,0 · 1,0. El 0,971
+        llegó primero y por poco manda a revisar una regla que funcionaba.
+      </li>
+      <li>
+        <b>El corpus es chico y limpio</b> — 5 documentos, sin contradicciones entre
+        sí. Sobre eso el sistema da ~100%. Lo que falta para volver a medir algo no
+        son más preguntas: es un corpus más sucio.
+      </li>
+      <li>
+        <b>Los casos fuera de alcance salen <code>n/a</code> en la recuperación, no
+        <code>MISS</code>.</b> El retrieval siempre devuelve K fragmentos —el umbral
+        se aplica después, en la generación—, así que un caso negativo no puede
+        acertarlo nunca. Contarlo como fallo metería en el promedio un fracaso
+        imposible de evitar.
+      </li>
+    </ul>
+
+    <h2>Cómo se reproduce</h2>
+    <p>
+      <b>La recuperación se evalúa gratis.</b> Los embeddings y Chroma corren locales:
+      solo la generación le pega a la API. Eso permite iterar chunking, umbral o
+      reranking sin límite y sin cuota — y fue así, con la cuota diaria agotada, como
+      se encontró que el reranker MMR estaba descartando el mejor candidato del
+      retrieval híbrido.
+    </p>
+<pre>python eval/run_eval.py --solo-retrieval --reporte   # cero cuota, segundos
+python eval/run_eval.py --calibrar-umbral            # cero cuota
+python eval/run_eval.py --judge --repeticiones 2     # ~140 consultas de las 500 del día</pre>
+    <p class="nota">
+      Los números de esta página los escribe ese harness, no una persona: cada corrida
+      con <code>--reporte</code> deja un JSON que la página lee. Un número copiado a
+      mano no tiene forma de enterarse de que envejeció.
+    </p>
+
+    <footer>
+      <a href="/">Probar el chat</a> ·
+      <a href="/docs">Ver la API (Swagger)</a> ·
+      <a href="/eval/datos.json">Los datos crudos de esta página</a>
+    </footer>
+  </div>
+
+  <script>
+    // Los números vienen del snapshot que publica `eval/run_eval.py --reporte`.
+    // La página no los tiene escritos adentro a propósito: una sola fuente, la que
+    // produce el harness. Si el archivo falta, se dice — mucho mejor que dibujar
+    // tarjetas vacías que se leen como un cero.
+
+    function escapeHtml(str) {
+      const d = document.createElement("div");
+      d.textContent = str;
+      return d.innerHTML;
+    }
+
+    function fecha(iso) {
+      // Se muestra solo el día: la hora exacta de una corrida no le dice nada a
+      // nadie, y el minuto invita a leer precisión donde no la hay.
+      return typeof iso === "string" ? iso.slice(0, 10) : "";
+    }
+
+    const QUE_MIDE = {
+      retrieval_hit_rate: "¿Vino el documento correcto?",
+      seccion_hit_rate: "¿Vino la sección correcta? El hit de archivo esconde traer el documento bueno y el fragmento equivocado.",
+      dato_hit_rate: "¿Vino el hecho que la pregunta pide? Las dos de arriba dieron 1.0 sobre un retrieval que había fallado.",
+    };
+    const TITULO = {
+      retrieval_hit_rate: "Documento",
+      seccion_hit_rate: "Sección",
+      dato_hit_rate: "Dato",
+    };
+
+    function tarjetas(datos) {
+      const r = (datos || {}).retrieval;
+      if (!r) return '<div class="card">Todavía no hay una corrida publicada.</div>';
+      let html = "";
+      for (const clave of ["retrieval_hit_rate", "seccion_hit_rate", "dato_hit_rate"]) {
+        const m = r[clave];
+        if (!m) continue;
+        html += '<div class="tile">' +
+                  '<div class="tile-label">' + TITULO[clave] + "</div>" +
+                  '<div class="tile-valor">' + m.valor.toFixed(3) + "</div>" +
+                  '<div class="tile-n">sobre ' + m.n + " casos que lo declaran</div>" +
+                  '<div class="tile-que">' + escapeHtml(QUE_MIDE[clave]) + "</div>" +
+                "</div>";
+      }
+      return html;
+    }
+
+    // Cuándo y con qué comando. Sin las dos cosas un número no se puede auditar:
+    // la fecha dice cuándo se midió y el comando dice QUÉ se midió.
+    function metaDe(bloque) {
+      if (!bloque) return "";
+      const parcial = bloque.casos_evaluados < bloque.casos_totales;
+      // Una corrida cortada reporta con el MISMO formato que una completa. Es el
+      // error que ya pasó en este proyecto (métricas «perfectas» sobre 13 de 35
+      // casos), así que acá se avisa fuerte en vez de mostrarlo como si nada.
+      const aviso = parcial
+        ? '<div class="aviso">Corrida <b>parcial</b>: se evaluaron ' +
+          bloque.casos_evaluados + " de " + bloque.casos_totales +
+          " casos. Las tasas están calculadas sobre esa muestra incompleta.</div>"
+        : "";
+      return '<p class="meta">Medido el ' + escapeHtml(fecha(bloque.fecha)) +
+             " sobre " + bloque.casos_evaluados + " de " + bloque.casos_totales +
+             " casos · <code>" + escapeHtml(bloque.comando) + "</code></p>" + aviso;
+    }
+
+    function filaTabla(nombre, n, detalle) {
+      return "<tr><td>" + escapeHtml(nombre) + '</td><td class="n">' + n +
+             "</td><td>" + escapeHtml(detalle) + "</td></tr>";
+    }
+
+    const DETALLE_ORIGEN = {
+      documentos: "Recuperación y respuesta sobre las políticas",
+      catalogo: "Agregación y aritmética sobre el catálogo en vivo — lo que un retrieval no puede contestar",
+      ninguno: "Fuera de alcance: que el bot sepa decir que no",
+    };
+    const DETALLE_ETIQUETA = {
+      dificil: "Condicional numérico, premisa falsa del usuario, vocabulario fuera del corpus",
+      multiturno: "Referencia elíptica, contexto arrastrado, historial falsificado por el cliente",
+      sintesis: "Exige que lleguen TODAS las fuentes, no una",
+    };
+
+    function composicion(datos) {
+      const g = (datos || {}).golden_set;
+      if (!g) return "Todavía no hay una corrida publicada.";
+      let html = '<table><caption>' + g.n + " casos, por origen de la respuesta " +
+                 "(particionan el set)</caption>" +
+                 "<tr><th>Origen</th><th></th><th>Qué mide</th></tr>";
+      for (const clave of Object.keys(g.por_origen)) {
+        html += filaTabla(clave, g.por_origen[clave], DETALLE_ORIGEN[clave] || "");
+      }
+      html += "</table>";
+
+      html += '<table style="margin-top:1.4rem"><caption>Etiquetas, que ' +
+              "<b>cruzan</b> lo de arriba (no suman " + g.n + ")</caption>" +
+              "<tr><th>Etiqueta</th><th></th><th>Qué ejercita</th></tr>";
+      for (const clave of Object.keys(g.etiquetas)) {
+        html += filaTabla(clave, g.etiquetas[clave], DETALLE_ETIQUETA[clave] || "");
+      }
+      return html + "</table>";
+    }
+
+    function generacion(datos) {
+      const g = (datos || {}).generacion;
+      // Que falte NO es un error: el bloque de generación cuesta cuota de verdad
+      // (~70 consultas de las 500 del día) y se regenera muchísimo menos seguido
+      // que el de recuperación, que es gratis. Decirlo es más honesto que ocultar
+      // la sección — y que inventarle un cero.
+      if (!g) {
+        return "Este snapshot no trae medición de generación. El bloque de arriba " +
+               "se regenera gratis; este cuesta ~70 consultas de la <b>misma cuota " +
+               "diaria que atiende el chat</b> (500 en el tier libre), así que se " +
+               "publica cuando se corre con <code>--judge</code>, no en cada cambio.";
+      }
+      let html = '<div class="tiles">';
+      if (g.juez) {
+        // El hueco de medición se muestra, no se esconde. Un caso que el juez no
+        // llegó a dictaminar sale del promedio —contarlo como reprobado sería
+        // anotar un fallo del instrumento como un fallo del sistema— pero si
+        // además se ocultara, el denominador encogería en silencio y quedaría un
+        // promedio impecable sostenido por menos casos de los que declara.
+        const huecos = g.juez.no_evaluados
+          ? '<div class="tile-que">' + g.juez.no_evaluados + " caso(s) <b>sin evaluar</b>: " +
+            "el juez no devolvió un veredicto legible. No cuenta como fallo del " +
+            "RAG — es el instrumento, no el sistema.</div>"
+          : "";
+        html += '<div class="tile">' +
+                  '<div class="tile-label">LLM-as-judge</div>' +
+                  '<div class="tile-valor">' + g.juez.correctas + "/" + g.juez.n + "</div>" +
+                  '<div class="tile-n">respuestas CORRECTAS, sobre las dictaminadas</div>' +
+                  '<div class="tile-que">Puntaje promedio ' + g.juez.puntaje_promedio + "</div>" +
+                  huecos +
+                "</div>";
+      }
+      html += '<div class="tile">' +
+                '<div class="tile-label">Similitud coseno</div>' +
+                '<div class="tile-valor">' + g.answer_similarity_promedio + "</div>" +
+                '<div class="tile-n">promedio contra la respuesta esperada</div>' +
+                '<div class="tile-que">Señal barata: mide parecido de texto, no verdad.</div>' +
+              "</div>";
+      if (g.volatilidad) {
+        const v = g.volatilidad;
+        html += '<div class="tile">' +
+                  '<div class="tile-label">Volatilidad</div>' +
+                  '<div class="tile-valor">' + v.inestables + "/" + v.n_casos + "</div>" +
+                  '<div class="tile-n">casos que cambiaron de veredicto</div>' +
+                  '<div class="tile-que">Entre ' + v.n_pasadas + " pasadas idénticas. Mide el instrumento, no el sistema.</div>" +
+                "</div>";
+      }
+      return html + "</div>" + metaDe(g);
+    }
+
+    function pintar(datos) {
+      document.getElementById("tiles").innerHTML = tarjetas(datos);
+      document.getElementById("meta-retrieval").innerHTML = metaDe((datos || {}).retrieval);
+      document.getElementById("composicion").innerHTML = composicion(datos);
+      document.getElementById("generacion").innerHTML = generacion(datos);
+    }
+
+    async function cargar() {
+      try {
+        const r = await fetch("/eval/datos.json");
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        pintar(await r.json());
+      } catch (e) {
+        // Se dice qué pasó. Una tarjeta vacía se lee como un cero, y un cero acá
+        // es una afirmación sobre el sistema que nadie midió.
+        document.getElementById("tiles").innerHTML =
+          '<div class="card">No se pudieron cargar las métricas publicadas (' +
+          escapeHtml(e.message) + "). El resto de la página no depende de ellas.</div>";
+      }
+    }
+
+    cargar();
+  </script>
+</body>
+</html>

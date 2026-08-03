@@ -28,6 +28,26 @@ from rag import config
 # estable entre corridas y más fácil de justificar ante otra persona.
 PUNTAJES = {"CORRECTA": 1.0, "PARCIAL": 0.5, "INCORRECTA": 0.0}
 
+# El cuarto estado, que NO es un veredicto: el juez no dictaminó nada legible.
+#
+# Existe por un fallo real, encontrado en una corrida del golden set. El juez
+# devolvió un JSON cortado, y esta función lo anotaba como `INCORRECTA` con
+# puntaje 0.0 — así que un fallo del INSTRUMENTO entró al promedio como una
+# respuesta mal del RAG y se publicó como `juez_correctas: 33/35`. La medición no
+# ocurrió; decir que ocurrió y salió mal es afirmar algo que nadie comprobó.
+#
+# Es el mismo error de categoría que ya se corrigió del otro lado en
+# `run_eval._es_transitorio`: allá una corrida rota se veía como una corrida
+# corta. La forma correcta ya vive en este proyecto — `metrics.dato_hit` devuelve
+# None cuando el caso no aplica y queda FUERA del promedio. Un ILEGIBLE hace lo
+# mismo: puntaje None, excluido del denominador.
+#
+# El riesgo del otro lado —que un juez roto encoja el denominador y deje un
+# promedio impecable— no se combate contando los fallos como reprobados: se
+# combate contándolos aparte y PUBLICÁNDOLOS. Un hueco escondido miente; un hueco
+# a la vista informa. Por eso el reporte lleva `no_evaluados`.
+ILEGIBLE = "ILEGIBLE"
+
 # Temperatura del JUEZ. Propia y fija en cero, deliberadamente separada de
 # `config.GEMINI_TEMPERATURE`: la del RAG es una decisión de PRODUCTO, esta es una
 # decisión de MEDICIÓN. Si mañana el producto sube la suya, el instrumento que lo
@@ -85,24 +105,38 @@ INSTRUCCION_JUEZ = (
 )
 
 
+def _ilegible(motivo: str) -> dict:
+    """Un no-veredicto. El motivo nombra al JUEZ a propósito: lo lee una persona en
+    la salida del harness, y si ahí dice 'INCORRECTA' a secas esa persona sale a
+    arreglar un RAG que no tenía nada roto."""
+    return {"veredicto": ILEGIBLE, "motivo": motivo, "puntaje": None}
+
+
 def _parsear_veredicto(texto: str) -> dict:
     """
     Extrae el JSON del juez de forma defensiva.
 
     Los LLMs a veces envuelven el JSON en ```json ... ``` aunque les pidas que no.
     Función PURA: se testea sin gastar un centavo de cuota.
+
+    Todo lo que no se pueda mapear a uno de los tres veredictos sale ILEGIBLE, no
+    INCORRECTA: ver el comentario de `ILEGIBLE`. Un INCORRECTA legítimo —el juez
+    dictaminó, y dictaminó mal— sigue valiendo 0.0 y entrando al promedio; el
+    arreglo no vuelve optimista al eval, solo deja de inventarle fracasos.
     """
     bloque = re.search(r"\{.*\}", texto or "", re.DOTALL)
     if not bloque:
-        return {"veredicto": "INCORRECTA", "motivo": "el juez no devolvió JSON", "puntaje": 0.0}
+        return _ilegible("el juez no devolvió JSON")
     try:
         datos = json.loads(bloque.group(0))
     except json.JSONDecodeError:
-        return {"veredicto": "INCORRECTA", "motivo": "JSON inválido del juez", "puntaje": 0.0}
+        return _ilegible("JSON inválido del juez")
 
     veredicto = str(datos.get("veredicto", "")).strip().upper()
     if veredicto not in PUNTAJES:
-        veredicto = "INCORRECTA"
+        # Contestó en formato pero eligió una etiqueta que no existe. Tampoco dice
+        # nada sobre la respuesta del RAG.
+        return _ilegible(f"el juez usó un veredicto fuera del menú: {veredicto!r}")
     return {
         "veredicto": veredicto,
         "motivo": str(datos.get("motivo", "")).strip(),
@@ -123,18 +157,8 @@ def _cliente() -> genai.Client:
     )
 
 
-def evaluar(pregunta: str, esperada: str, obtenida: str) -> dict:
-    """
-    Juzga una respuesta. Devuelve {"veredicto", "motivo", "puntaje"}.
-
-    OJO (costo): una llamada a Gemini POR CASO, además de la que ya hizo el RAG.
-    Correr el eval con --judge cuesta el DOBLE de cuota. Por eso es opt-in.
-    """
-    prompt = (
-        f"PREGUNTA: {pregunta}\n\n"
-        f"RESPUESTA ESPERADA: {esperada}\n\n"
-        f"RESPUESTA OBTENIDA: {obtenida}"
-    )
+def _preguntar(prompt: str) -> dict:
+    """Una consulta al juez, ya parseada."""
     respuesta = _cliente().models.generate_content(
         model=config.GEMINI_MODEL,
         contents=prompt,
@@ -144,3 +168,26 @@ def evaluar(pregunta: str, esperada: str, obtenida: str) -> dict:
         ),
     )
     return _parsear_veredicto(respuesta.text or "")
+
+
+def evaluar(pregunta: str, esperada: str, obtenida: str) -> dict:
+    """
+    Juzga una respuesta. Devuelve {"veredicto", "motivo", "puntaje"}.
+
+    OJO (costo): una llamada a Gemini POR CASO, además de la que ya hizo el RAG.
+    Correr el eval con --judge cuesta el DOBLE de cuota. Por eso es opt-in.
+
+    Ante una salida ilegible se pregunta UNA vez más. La consulta extra se paga
+    sola: la alternativa es un caso sin evaluar en un reporte de 35, y un hueco en
+    la medición cuesta bastante más que una consulta. Uno solo y no un bucle — si
+    el juez está roto de verdad, insistir es cuota quemada para el mismo final.
+    """
+    prompt = (
+        f"PREGUNTA: {pregunta}\n\n"
+        f"RESPUESTA ESPERADA: {esperada}\n\n"
+        f"RESPUESTA OBTENIDA: {obtenida}"
+    )
+    veredicto = _preguntar(prompt)
+    if veredicto["veredicto"] == ILEGIBLE:
+        veredicto = _preguntar(prompt)
+    return veredicto

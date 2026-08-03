@@ -1,0 +1,37 @@
+{
+  "golden_set": {
+    "n": 35,
+    "por_origen": {
+      "documentos": 27,
+      "catalogo": 5,
+      "ninguno": 3
+    },
+    "etiquetas": {
+      "dificil": 22,
+      "multiturno": 5,
+      "sintesis": 2
+    },
+    "declaran": {
+      "seccion": 24,
+      "dato": 17
+    }
+  },
+  "retrieval": {
+    "fecha": "2026-08-03T01:53:09Z",
+    "comando": "python eval/run_eval.py --solo-retrieval",
+    "casos_evaluados": 35,
+    "casos_totales": 35,
+    "retrieval_hit_rate": {
+      "valor": 1.0,
+      "n": 27
+    },
+    "seccion_hit_rate": {
+      "valor": 1.0,
+      "n": 24
+    },
+    "dato_hit_rate": {
+      "valor": 1.0,
+      "n": 17
+    }
+  }
+}

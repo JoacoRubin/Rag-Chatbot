@@ -8,6 +8,7 @@ integra **Data Engineering**, **AI Engineering** y **Cloud / DevOps**.
 ## 🚀 Demo en vivo
 
 **Chat web:** https://rag-api-505192322875.southamerica-east1.run.app/
+· **Cómo se mide:** [`/eval`](https://rag-api-505192322875.southamerica-east1.run.app/eval)
 · **Swagger:** [`/docs`](https://rag-api-505192322875.southamerica-east1.run.app/docs)
 
 El corpus cargado es el de **Hermanos Jota**, una mueblería: políticas de envíos, garantía,
@@ -108,7 +109,18 @@ se volvió a medir la volatilidad sobre los 35.
 python eval/run_eval.py --solo-retrieval        # sin LLM: CERO cuota, segundos
 python eval/run_eval.py --calibrar-umbral       # CERO cuota
 python eval/run_eval.py --judge --repeticiones 2
+python eval/run_eval.py --solo-retrieval --reporte   # + publica el snapshot de /eval
 ```
+
+Todo esto vive en el repo, y ahí estaba el problema: **desde el link no se veía nada**.
+Un revisor externo que miró solo la superficie pública concluyó *"no hay evaluación"* —
+una conclusión falsa y, con lo que se veía, la correcta. La página [`/eval`](https://rag-api-505192322875.southamerica-east1.run.app/eval)
+publica estas métricas, incluida la parte incómoda (la saturación del benchmark y la
+volatilidad del juez). Los números **no están escritos en el HTML**: `--reporte` deja un
+JSON que la página lee, y un test falla si ese snapshot deja de corresponder al golden
+set vigente. Un número copiado a mano no tiene forma de enterarse de que envejeció.
+El flag **mergea**: regenerar el retrieval (gratis) no borra lo último que midió el juez
+(~70 consultas de la cuota diaria).
 
 **El retrieval se evalúa gratis.** Embeddings y Chroma corren locales; solo la generación
 le pega a la API. Eso permite iterar chunking, umbral, MMR o hybrid sin límite — y fue con
@@ -168,11 +180,11 @@ pareja: apuntarlos a dominios distintos ingesta un corpus adentro de la colecci�
 
 ```
 rag/       config · ingest · retrieval · generation · catalog   (núcleo importable)
-api/       main.py — FastAPI: POST /ask, /ask/stream, GET /health
-api/static index.html — chat web servido desde la misma API (sin CORS)
+api/       main.py — FastAPI: POST /ask, /ask/stream, GET /health, /eval
+api/static index.html (chat) · eval.html (métricas) · eval.json (snapshot medido)
 scripts/   run_ingest · query · ask                    (entry points de CLI)
-eval/      golden set · métricas · LLM-as-judge · catálogo congelado
-tests/     298 tests (pytest) — incluye integración HTTP y el JS del front
+eval/      golden set · métricas · LLM-as-judge · catálogo congelado · reporte
+tests/     329 tests (pytest) — incluye integración HTTP y el JS de las dos páginas
 ```
 
 Los tests del frontend corren el `<script>` de `index.html` con un DOM mínimo desde node,
@@ -208,6 +220,19 @@ Un número sin sus límites es marketing. Estos están medidos, no supuestos:
   cambiar de criterio: los fallos de red se detectan por **tipo** (`OSError`, `TimeoutError`,
   recorriendo `__cause__`/`__context__` porque el SDK envuelve) y el texto queda solo para
   lo que el proveedor manda como texto (429, 503). El tipo no se traduce.
+  **Y se rompía una vez más, con el mismo error de categoría y el signo cambiado.** El
+  juez devolvió un JSON cortado en un caso, y el parseo lo anotaba como `INCORRECTA` con
+  puntaje 0.0: un fallo del INSTRUMENTO entrando al promedio como una respuesta mal del
+  RAG. La corrida informó `juez_correctas: 33/35`, y uno de esos dos "fallos" era el
+  propio juez sin contestar. Publicar ese número en `/eval` habría sido afirmar sobre el
+  sistema algo que nadie midió — en la página cuyo punto entero es no hacer eso.
+  El arreglo reusa la forma que ya existía en el proyecto: igual que `dato_hit` devuelve
+  `None` cuando el caso no aplica, un veredicto ilegible sale `ILEGIBLE` con puntaje
+  `None` y queda FUERA del denominador. Con un reintento antes de darlo por perdido, y
+  con el hueco **publicado** (`no_evaluados`) en vez de escondido: contar los fallos del
+  juez como reprobados castiga al sistema por algo ajeno, pero ocultarlos deja un
+  promedio impecable sostenido por menos casos de los que declara. Las dos formas mienten;
+  la única honesta es contarlos aparte y mostrarlos.
 - **El golden set está saturado, y eso es una limitación, no un logro.** La última corrida
   dio 30/30 en el juez. Pero de los 5 casos que subieron, **solo uno fue una mejora del
   sistema** (el multi-hop, verificado aparte con `--solo-retrieval`, sin depender del juez);

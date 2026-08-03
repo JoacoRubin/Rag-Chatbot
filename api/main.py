@@ -299,6 +299,38 @@ def health() -> dict:
     return {"status": "ok"}
 
 
+# ─── La evaluación, visible desde el link ─────────────────────────────────────
+# Un revisor externo miró la superficie pública —landing, Swagger, OpenAPI— y
+# concluyó "no hay evaluación", con un golden set de 35 casos y la volatilidad
+# medida a tres pasos adentro del repo. La conclusión era falsa y aun así era la
+# correcta con lo que se veía: quien decide mira el link, no clona el repositorio.
+#
+# Las dos rutas son ESTÁTICAS. Correr el eval de verdad contra un click cuesta ~70
+# consultas de las 500 diarias: un visitante curioso dejaría la demo muda para el
+# resto del día. Lo que se sirve es el snapshot que publicó la última corrida.
+#
+# Van en el esquema de OpenAPI a propósito (a diferencia de `/`): el camino por el
+# que se llegó a "no hay evaluación" pasaba justamente por Swagger.
+
+
+@app.get("/eval")
+def pagina_eval() -> FileResponse:
+    """Página con las métricas del golden set: qué se mide y qué no alcanza a medir."""
+    return FileResponse(STATIC_DIR / "eval.html")
+
+
+@app.get("/eval/datos.json")
+def datos_eval() -> FileResponse:
+    """
+    Las métricas publicadas, en crudo. Las genera `eval/run_eval.py --reporte`.
+
+    Se sirve como archivo y no como un dict armado en Python para que exista UNA
+    sola copia del dato: la que escribe el harness. Un endpoint que rearmara el
+    JSON sería una segunda versión de la verdad, lista para desincronizarse.
+    """
+    return FileResponse(STATIC_DIR / "eval.json", media_type="application/json")
+
+
 @app.post("/ask")
 def ask(payload: Pregunta, _acceso: bool = Depends(controlar_acceso)) -> dict:
     """Recibe una pregunta, busca contexto y responde con Gemini (grounded)."""

@@ -24,10 +24,16 @@ import yaml
 # Raíz del proyecto en el path para importar `eval` como paquete al correr suelto.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from eval import metrics                            # noqa: E402
+from eval import metrics, reporte                   # noqa: E402
 from rag import catalog, config, generation, retrieval  # noqa: E402
 
 FIXTURE_CATALOGO = Path(__file__).parent / "catalogo_fixture.json"
+
+# Dónde va el snapshot que muestra la página `/eval`. Vive bajo `api/static/` y no
+# al lado del harness por una razón dura: el Dockerfile copia `rag/`, `api/`, el
+# modelo y `chroma_db/`, y NADA más. Un snapshot guardado en `eval/` anda perfecto
+# en local y devuelve 404 en Cloud Run, con la suite en verde.
+REPORTE_DEFAULT = Path(__file__).resolve().parent.parent / "api" / "static" / "eval.json"
 
 
 def cargar_catalogo_fixture() -> list[dict]:
@@ -269,6 +275,14 @@ def main() -> None:
              "que haga falta, incluso con la cuota diaria agotada.",
     )
     parser.add_argument(
+        "--reporte", nargs="?", const=str(REPORTE_DEFAULT), default=None,
+        metavar="RUTA",
+        help="Publica las métricas de esta corrida como JSON (por defecto "
+             f"{REPORTE_DEFAULT.name} bajo api/static/, que es lo que muestra la "
+             "página /eval). MERGEA: una corrida --solo-retrieval actualiza sus "
+             "métricas sin borrar las del último juez, que cuestan cuota.",
+    )
+    parser.add_argument(
         "--calibrar-umbral", action="store_true", dest="calibrar_umbral",
         help="Mide dónde cae RETRIEVAL_MIN_SIMILARITY frente al golden set y "
              "sugiere un valor (o avisa si los grupos se solapan). Cero cuota.",
@@ -306,6 +320,54 @@ def main() -> None:
         pasadas.append(_correr_pasada(casos, modelo, args))
 
     _reportar(casos, pasadas, args)
+    publicar_reporte(casos, pasadas, args)
+
+
+def _comando(args) -> str:
+    """
+    Reconstruye la línea que produjo esta medición, para guardarla al lado.
+
+    La fecha dice cuándo se midió; el comando dice QUÉ se midió, y no es un
+    detalle: `--solo-retrieval`, `--judge` y `--repeticiones 2` son tres
+    mediciones distintas que producen bloques con la misma pinta. Sin esta línea,
+    un número publicado no se puede reproducir ni discutir.
+    """
+    partes = ["python eval/run_eval.py"]
+    if args.judge:
+        partes.append("--judge")
+    if args.solo_retrieval:
+        partes.append("--solo-retrieval")
+    if args.repeticiones > 1:
+        partes.append(f"--repeticiones {args.repeticiones}")
+    return " ".join(partes)
+
+
+def publicar_reporte(casos: list[dict], pasadas: list[dict], args) -> Path | None:
+    """
+    Deja las métricas de esta corrida en un JSON, si se pidió con `--reporte`.
+
+    Es OPT-IN a propósito. El eval se corre todo el tiempo mientras se itera
+    chunking o umbral, y esas métricas son de una versión que todavía no existe:
+    publicar por defecto dejaría la página anunciando el último experimento local.
+    """
+    if not args.reporte:
+        return None
+
+    destino = Path(args.reporte)
+    datos = reporte.construir(casos, pasadas, comando=_comando(args),
+                              solo_retrieval=args.solo_retrieval,
+                              con_juez=args.judge)
+    reporte.publicar(destino, datos)
+
+    evaluados = pasadas[-1]["evaluados"]
+    if evaluados < len(casos):
+        # Se publica igual y se avisa fuerte. El archivo guarda los dos números y
+        # la página los muestra juntos, así que el dato no miente — pero quien
+        # corrió esto tiene que saber que acaba de publicar una muestra parcial.
+        print(f"\n  OJO: se publicó una corrida PARCIAL ({evaluados}/{len(casos)} "
+              f"casos). La página lo va a mostrar como tal.")
+    print(f"\n  reporte publicado en {destino}")
+    return destino
 
 
 def _correr_pasada(casos: list[dict], modelo, args) -> dict:
@@ -425,12 +487,21 @@ def _reportar(casos: list[dict], pasadas: list[dict], args) -> None:
         sys.exit("No se evaluó ningún caso; no hay nada que resumir.")
 
     print(f"\n== RESUMEN ({ultima['evaluados']}/{len(casos)} casos) ==")
-    reporte = metrics.resumen(hits, sims)
-    if args.judge:
-        reporte["juez_puntaje_promedio"] = round(sum(puntajes) / len(puntajes), 3)
-        reporte["juez_correctas"] = f"{puntajes.count(1.0)}/{len(puntajes)}"
-    for clave, valor in reporte.items():
+    resumen = metrics.resumen(hits, sims)
+    # Los `None` son casos que el juez no llegó a dictaminar (`judge.ILEGIBLE`).
+    # Fuera del promedio: contarlos como 0.0 mete un fallo del instrumento adentro
+    # de la nota del sistema. Se informan aparte, que es lo que los hace útiles.
+    dictaminados = [p for p in puntajes if p is not None]
+    if args.judge and dictaminados:
+        resumen["juez_puntaje_promedio"] = round(
+            sum(dictaminados) / len(dictaminados), 3)
+        resumen["juez_correctas"] = f"{dictaminados.count(1.0)}/{len(dictaminados)}"
+    for clave, valor in resumen.items():
         print(f"  {clave}: {valor}")
+    if args.judge and len(dictaminados) < len(puntajes):
+        print(f"  juez_no_evaluados: {len(puntajes) - len(dictaminados)} "
+              f"(el juez no devolvió un veredicto legible; NO cuentan como fallo "
+              f"del RAG)")
 
     # Señal fina, opt-in: solo los casos que declaran `seccion_esperada`. Mide lo
     # que el hit de archivo esconde — traer el documento correcto y la sección
@@ -477,9 +548,12 @@ def _reportar(casos: list[dict], pasadas: list[dict], args) -> None:
         print(f"    similitud     promedio={d_sim['promedio']} "
               f"min={d_sim['min']} max={d_sim['max']} RANGO={d_sim['rango']}")
         if args.judge:
+            # Mismo filtro que arriba: los casos sin veredicto legible no entran
+            # al promedio de ninguna pasada.
+            por_pasada = [[x for x in p["puntajes"] if x is not None]
+                          for p in completas]
             d_juez = metrics.dispersion(
-                [sum(p["puntajes"]) / len(p["puntajes"])
-                 for p in completas if p["puntajes"]])
+                [sum(p) / len(p) for p in por_pasada if p])
             print(f"    juez          promedio={d_juez['promedio']} "
                   f"min={d_juez['min']} max={d_juez['max']} RANGO={d_juez['rango']}")
         print("    → una diferencia MENOR que el rango no es una mejora: es ruido.")

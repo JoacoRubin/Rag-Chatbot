@@ -67,7 +67,7 @@ def test_distingue_el_tope_diario_del_de_por_minuto():
 
 def test_sin_capacidad_devuelve_503(monkeypatch):
     monkeypatch.setattr(main.generation, "answer",
-                        lambda p, historial=None: (_ for _ in ()).throw(_Error429Minuto()))
+                        lambda p, historial=None, **kw: (_ for _ in ()).throw(_Error429Minuto()))
     with pytest.raises(HTTPException) as e:
         main.ask(main.Pregunta(question="hola"), _acceso=False)
     assert e.value.status_code == 503
@@ -75,7 +75,8 @@ def test_sin_capacidad_devuelve_503(monkeypatch):
 
 def test_un_error_real_sigue_siendo_500(monkeypatch):
     monkeypatch.setattr(main.generation, "answer",
-                        lambda p, historial=None: (_ for _ in ()).throw(ValueError("bug de verdad")))
+                        lambda p, historial=None, **kw: (_ for _ in ()).throw(
+                            ValueError("bug de verdad")))
     with pytest.raises(HTTPException) as e:
         main.ask(main.Pregunta(question="hola"), _acceso=False)
     assert e.value.status_code == 500
@@ -85,7 +86,7 @@ def test_el_mensaje_del_tope_diario_no_promete_que_vuelve_enseguida(monkeypatch)
     """Decirle 'probá en un momento' a alguien que va a fallar por 8 horas es
     peor que no decirle nada: lo manda a reintentar al vacío."""
     monkeypatch.setattr(main.generation, "answer",
-                        lambda p, historial=None: (_ for _ in ()).throw(_Error429Diario()))
+                        lambda p, historial=None, **kw: (_ for _ in ()).throw(_Error429Diario()))
     with pytest.raises(HTTPException) as e:
         main.ask(main.Pregunta(question="hola"), _acceso=False)
     detalle = str(e.value.detail).lower()
@@ -96,7 +97,7 @@ def test_el_mensaje_del_tope_diario_no_promete_que_vuelve_enseguida(monkeypatch)
 def test_el_mensaje_de_capacidad_no_filtra_la_excepcion(monkeypatch):
     """Sigue valiendo la regla de siempre: el texto del SDK no sale al cliente."""
     monkeypatch.setattr(main.generation, "answer",
-                        lambda p, historial=None: (_ for _ in ()).throw(_Error429Diario()))
+                        lambda p, historial=None, **kw: (_ for _ in ()).throw(_Error429Diario()))
     with pytest.raises(HTTPException) as e:
         main.ask(main.Pregunta(question="hola"), _acceso=False)
     assert "quotaId" not in str(e.value.detail)

@@ -85,7 +85,7 @@ def test_el_endpoint_ask_reenvia_el_historial(monkeypatch):
     """La costura HTTP: que answer() lo acepte no sirve si main.py no lo pasa."""
     recibido = {}
     monkeypatch.setattr("api.main.generation.answer",
-                        lambda p, historial=None: recibido.update(
+                        lambda p, historial=None, **kw: recibido.update(
                             pregunta=p, historial=historial) or
                         {"answer": "ok", "sources": [], "suggestions": [], "productos": []})
     r = cliente.post("/ask", json={"question": "¿Y para la tapicería?",
@@ -98,7 +98,7 @@ def test_ask_sigue_andando_sin_historial(monkeypatch):
     """La mayoría de las preguntas son sueltas: no puede romperse el caso simple."""
     recibido = {}
     monkeypatch.setattr("api.main.generation.answer",
-                        lambda p, historial=None: recibido.update(historial=historial) or
+                        lambda p, historial=None, **kw: recibido.update(historial=historial) or
                         {"answer": "ok", "sources": [], "suggestions": [], "productos": []})
     r = cliente.post("/ask", json={"question": "¿Dónde queda el showroom?"})
     assert r.status_code == 200

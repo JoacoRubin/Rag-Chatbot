@@ -18,12 +18,13 @@ separadas por un delimitador y se parsean acá: cuestan cero cuota extra.
 """
 import hashlib
 import re
+import time
 from functools import lru_cache
 
 from google import genai
 from google.genai import types
 
-from . import catalog, config, retrieval
+from . import catalog, config, retrieval, router, telemetria
 
 # Mensaje canónico cuando la respuesta no está en las fuentes. Vive en una
 # constante para que el LLM y el corte por umbral de relevancia devuelvan
@@ -341,15 +342,47 @@ AVISO_SIN_CATALOGO = (
 )
 
 
+# El TERCER estado del catálogo, y existe por un fallo medido.
+#
+# `_armar_prompt` conocía dos: presente, o `AVISO_SIN_CATALOGO`. Con el router,
+# pasarle catálogo vacío disparaba ese aviso — que le PROHÍBE al modelo responder
+# sobre productos y le manda decir "con eso no te puedo ayudar". O sea que se le
+# ordenaba declinar y después se esperaba que pidiera la herramienta.
+#
+# Medido sobre el golden set con `ROUTER_ENABLED=true`: llamó a la herramienta
+# CERO veces en 41 preguntas, y la similitud de los casos difíciles cayó de 0.800
+# a 0.663 porque las preguntas de catálogo se respondieron sin catálogo. Los 444
+# tests estaban en verde: mockean la decisión del modelo, así que verifican qué
+# hace la app CUANDO pide la herramienta, no si el prompt lo empuja a pedirla.
+#
+# Es la MISMA lección que motivó `AVISO_SIN_CATALOGO`, aplicada al revés: una
+# sección ausente no es una instrucción. Que el catálogo no esté en el texto no
+# le dice al modelo que lo pida — hay que decírselo.
+AVISO_CATALOGO_POR_HERRAMIENTA = (
+    "=== CATÁLOGO DISPONIBLE COMO HERRAMIENTA ===\n"
+    "Los productos, precios y stock NO están en este texto: se consultan con la "
+    f"herramienta `{router.HERRAMIENTA_CATALOGO}`, que devuelve datos EN VIVO.\n"
+    "Si la pregunta es sobre productos, precios, disponibilidad, comparaciones o "
+    "recomendaciones de compra, LLAMÁ A LA HERRAMIENTA antes de responder. NO "
+    "digas que no tenés catálogo y NO inventes nombres ni precios: el catálogo "
+    "existe, solo hay que pedirlo.\n"
+    "Para ordenar por precio o filtrar por stock, pedíselo a la herramienta con "
+    "sus parámetros en vez de hacerlo a ojo: la consulta la resuelve la "
+    "aplicación y no se equivoca."
+)
+
+
 def _armar_prompt(pregunta: str, chunks: list[dict], catalogo_txt: str,
-                  historial_txt: str = "") -> str:
+                  historial_txt: str = "", catalogo_por_herramienta: bool = False) -> str:
     """Junta las fuentes en un solo prompt, cada una rotulada."""
     partes = []
     if chunks:
         partes.append(f"=== DOCUMENTOS ===\n{_armar_contexto(chunks)}")
-    partes.append(
-        f"=== CATÁLOGO COMPLETO ===\n{catalogo_txt}" if catalogo_txt else AVISO_SIN_CATALOGO
-    )
+    if catalogo_txt:
+        partes.append(f"=== CATÁLOGO COMPLETO ===\n{catalogo_txt}")
+    else:
+        partes.append(AVISO_CATALOGO_POR_HERRAMIENTA if catalogo_por_herramienta
+                      else AVISO_SIN_CATALOGO)
     if historial_txt:
         partes.append(historial_txt)
     partes.append(f"Pregunta: {pregunta}")
@@ -366,8 +399,75 @@ def _fuentes(chunks: list[dict]) -> list[dict]:
     ]
 
 
+def _responder_con_router(pregunta: str, chunks: list[dict], historial_txt: str,
+                          productos: list[dict], tel: dict) -> str:
+    """
+    Camino del ROUTER: el catálogo NO va en el prompt, va como herramienta.
+
+    Hasta dos llamadas. La primera lleva los documentos y la declaración de
+    `consultar_catalogo`; si la pregunta es sobre políticas, el modelo responde
+    ahí mismo y termina —con un prompt tres veces más chico, porque no arrastra
+    la lista de precios—. Si es sobre productos, pide la herramienta, la app
+    ejecuta la consulta determinística y una segunda llamada redacta con los
+    productos ya filtrados.
+
+    El loop es MANUAL y no `automatic_function_calling` del SDK a propósito: el
+    automático esconde los round trips, y acá hacen falta a la vista para
+    medirlos (`llm_ms` vs `llm2_ms`, tokens acumulados de las dos llamadas). Un
+    router que no se puede medir no se puede justificar.
+    """
+    herramienta = router.declaracion(productos)
+    # Sin catálogo (apagado o caído) no hay herramienta que ofrecer: se cae al
+    # camino de siempre, que ya sabe responder solo con los documentos.
+    if herramienta is None:
+        return None
+
+    prompt = _armar_prompt(pregunta, chunks, "", historial_txt,
+                           catalogo_por_herramienta=True)
+    contents = [types.Content(role="user", parts=[types.Part(text=prompt)])]
+    cfg = types.GenerateContentConfig(
+        system_instruction=INSTRUCCION_SISTEMA,
+        temperature=config.GEMINI_TEMPERATURE,
+        tools=[herramienta],
+    )
+
+    with telemetria.medir(tel, "llm"):
+        r = _cliente().models.generate_content(
+            model=config.GEMINI_MODEL, contents=contents, config=cfg)
+    telemetria.registrar_uso(tel, r, acumular=True)
+
+    llamadas = r.function_calls or []
+    tel["router_uso_herramienta"] = bool(llamadas)
+    tel["llm_llamadas"] = 1
+    if not llamadas:
+        return r.text or ""
+
+    # La app EJECUTA; el modelo solo decidió qué pedir.
+    pedido = llamadas[0]
+    resultado = router.ejecutar(pedido.name, dict(pedido.args or {}), productos)
+    tel["router_herramienta"] = pedido.name
+    tel["router_args"] = dict(pedido.args or {})
+    tel["router_n_productos"] = resultado.get("n", 0)
+
+    # El turno del modelo se reenvía TAL CUAL vino (`r.candidates[0].content`) y
+    # no reconstruido a mano: el `function_call` lleva metadatos que el modelo
+    # espera ver de vuelta para hilar el segundo turno.
+    contents.append(r.candidates[0].content)
+    contents.append(types.Content(role="user", parts=[types.Part(
+        function_response=types.FunctionResponse(
+            name=pedido.name, response=resultado))]))
+
+    with telemetria.medir(tel, "llm2"):
+        r2 = _cliente().models.generate_content(
+            model=config.GEMINI_MODEL, contents=contents, config=cfg)
+    telemetria.registrar_uso(tel, r2, acumular=True)
+    tel["llm_llamadas"] = 2
+    return r2.text or ""
+
+
 def answer(pregunta: str, historial: list[dict] | None = None,
-           n_resultados: int = config.RETRIEVAL_N_RESULTS) -> dict:
+           n_resultados: int = config.RETRIEVAL_N_RESULTS,
+           tel: dict | None = None) -> dict:
     """
     Responde `pregunta` usando SOLO documentos + catálogo.
 
@@ -381,7 +481,18 @@ def answer(pregunta: str, historial: list[dict] | None = None,
     TRANSPORTE (streaming o no) decidiera si el bot entiende una repregunta era un
     acoplamiento indefendible, y encima invisible desde afuera.
     """
-    productos = catalog.fetch()
+    # `tel` es OPCIONAL: quien no quiera telemetría (el eval, los tests, la CLI)
+    # no pasa nada y escribimos en un dict de descarte. Así la instrumentación no
+    # obliga a ningún llamador a cambiar, y no hay estado global que dos requests
+    # concurrentes puedan pisarse — el registro viaja con la request.
+    tel = {} if tel is None else tel
+
+    # El catálogo se mide aparte porque es la etapa MÁS VOLÁTIL de todas: le pega
+    # a una API externa en tier gratuito que se duerme a los ~15 min y tarda
+    # decenas de segundos en despertar (por eso su timeout es 15 s y no 5). Sin
+    # separarla, ese despertar se lee como "el RAG está lento".
+    with telemetria.medir(tel, "catalogo"):
+        productos = catalog.fetch()
     catalogo_txt = catalog.formatear(productos)
 
     # Cache: si ya respondimos esta pregunta CON ESTE catálogo Y ESTE corpus, no
@@ -395,33 +506,70 @@ def answer(pregunta: str, historial: list[dict] | None = None,
     clave = _clave_cache(pregunta, n_resultados, _huella(catalogo_txt),
                          _huella_corpus(), _huella(_render_historial(historial)))
     if clave in _cache_respuestas:
+        # Un acierto de cache es una request que NO gastó tokens. Marcarlo es lo
+        # que evita el error de leer un promedio de tokens hacia abajo como una
+        # mejora del prompt cuando en realidad es más tráfico repetido.
+        tel["cache_hit"] = True
+        tel.setdefault("tokens_in", 0)
+        tel.setdefault("tokens_out", 0)
         return _cache_respuestas[clave]
+    tel["cache_hit"] = False
 
     # La BÚSQUEDA usa la consulta contextualizada; el prompt sigue llevando la
     # pregunta tal cual la escribió la persona. Mismo criterio que answer_stream.
-    chunks = retrieval.search(_query_para_retrieval(pregunta, historial), n_resultados)
+    with telemetria.medir(tel, "retrieval"):
+        chunks = retrieval.search(_query_para_retrieval(pregunta, historial),
+                                  n_resultados)
+
+    # La similitud del MEJOR chunk, que es contra lo que se compara el umbral.
+    # En el log sirve para lo que ningún promedio muestra: si las preguntas que
+    # el bot rechaza están cayendo justo debajo del umbral (mal calibrado) o muy
+    # lejos (fuera de alcance de verdad).
+    tel["top_score"] = round(max((c["similitud"] for c in chunks), default=0.0), 4)
+    tel["n_chunks"] = len(chunks)
 
     # Corte por relevancia: si ningún documento supera el umbral Y tampoco hay
     # catálogo, la pregunta está fuera de alcance → respondemos sin llamar a Gemini.
     # Con catálogo disponible SÍ llamamos: la pregunta puede ser sobre productos,
     # que no viven en los documentos y por lo tanto nunca pasarían ese umbral.
     if not _hay_contexto_relevante(chunks) and not catalogo_txt:
+        # Otra request sin tokens, y por un motivo distinto al cache. Separarlas
+        # importa: si esta empieza a crecer, el umbral está cortando preguntas
+        # legítimas — un síntoma que el conteo de tokens solo no muestra.
+        tel["sin_contexto"] = True
+        tel.setdefault("tokens_in", 0)
+        tel.setdefault("tokens_out", 0)
         resultado = {"answer": MENSAJE_SIN_CONTEXTO, "sources": [],
                      "suggestions": [], "productos": []}
         _guardar_en_cache(clave, resultado)
         return resultado
+    tel["sin_contexto"] = False
 
-    respuesta = _cliente().models.generate_content(
-        model=config.GEMINI_MODEL,
-        contents=_armar_prompt(pregunta, chunks, catalogo_txt,
-                               _render_historial(historial)),
-        config=types.GenerateContentConfig(
-            system_instruction=INSTRUCCION_SISTEMA,
-            temperature=config.GEMINI_TEMPERATURE,
-        ),
-    )
+    historial_txt = _render_historial(historial)
+    crudo = None
 
-    texto, sugerencias = _separar_sugerencias(respuesta.text or "")
+    if config.ROUTER_ENABLED:
+        # `None` significa "no había herramienta que ofrecer" (catálogo apagado o
+        # caído), no "el router falló": ahí se cae al camino de siempre.
+        crudo = _responder_con_router(pregunta, chunks, historial_txt,
+                                      productos, tel)
+    tel["router"] = crudo is not None
+
+    if crudo is None:
+        with telemetria.medir(tel, "llm"):
+            respuesta = _cliente().models.generate_content(
+                model=config.GEMINI_MODEL,
+                contents=_armar_prompt(pregunta, chunks, catalogo_txt,
+                                       historial_txt),
+                config=types.GenerateContentConfig(
+                    system_instruction=INSTRUCCION_SISTEMA,
+                    temperature=config.GEMINI_TEMPERATURE,
+                ),
+            )
+        telemetria.registrar_uso(tel, respuesta)
+        crudo = respuesta.text or ""
+
+    texto, sugerencias = _separar_sugerencias(crudo)
     resultado = {
         "answer": texto,
         "sources": _fuentes(chunks),
@@ -434,28 +582,45 @@ def answer(pregunta: str, historial: list[dict] | None = None,
 
 
 def answer_stream(pregunta: str, historial: list[dict] | None = None,
-                  n_resultados: int = config.RETRIEVAL_N_RESULTS):
+                  n_resultados: int = config.RETRIEVAL_N_RESULTS,
+                  tel: dict | None = None):
     """
     Igual que answer() pero en STREAMING y multi-turno. Recibe el `historial`
     (lista de {pregunta, respuesta} de turnos previos) para entender preguntas de
     seguimiento. Entrega el texto a medida que Gemini lo genera y, al final, las
     fuentes, los productos recomendados y las preguntas sugeridas.
     Devuelve un generador de eventos SSE: cada `yield` es `data: {json}\\n\\n`.
+
+    OJO con `tel` acá: esto es un GENERADOR, así que el registro se termina de
+    llenar recién cuando el consumidor agota el stream. Quien loguee tiene que
+    hacerlo DESPUÉS de eso, no al devolver el generador — ver `api/main.py`.
     """
     import json
 
-    productos = catalog.fetch()
+    tel = {} if tel is None else tel
+    tel["streaming"] = True
+
+    with telemetria.medir(tel, "catalogo"):
+        productos = catalog.fetch()
     catalogo_txt = catalog.formatear(productos)
     # La BÚSQUEDA se hace con la consulta contextualizada; el prompt sigue
     # llevando la pregunta tal cual la escribió el usuario.
-    chunks = retrieval.search(_query_para_retrieval(pregunta, historial), n_resultados)
+    with telemetria.medir(tel, "retrieval"):
+        chunks = retrieval.search(_query_para_retrieval(pregunta, historial),
+                                  n_resultados)
+    tel["top_score"] = round(max((c["similitud"] for c in chunks), default=0.0), 4)
+    tel["n_chunks"] = len(chunks)
 
     # Mismo corte por relevancia que answer(), pero emitido como eventos SSE.
     if not _hay_contexto_relevante(chunks) and not catalogo_txt:
+        tel["sin_contexto"] = True
+        tel.setdefault("tokens_in", 0)
+        tel.setdefault("tokens_out", 0)
         yield f"data: {json.dumps({'type': 'token', 'text': MENSAJE_SIN_CONTEXTO})}\n\n"
         yield f"data: {json.dumps({'type': 'sources', 'sources': []})}\n\n"
         yield 'data: {"type": "done"}\n\n'
         return
+    tel["sin_contexto"] = False
 
     # UN SOLO turno de usuario, con el hilo previo adentro como transcripción.
     # Antes se reconstruían turnos `role: model` con texto del cliente — o sea,
@@ -477,7 +642,19 @@ def answer_stream(pregunta: str, historial: list[dict] | None = None,
     buffer = ""
     completo = ""
     cerrado = False
+    inicio_llm = time.perf_counter()
     for parte in stream:
+        # Time To First Token: en streaming ESTA es la latencia que se siente. El
+        # total del stream mide cuánto tardó en escribir la respuesta entera, pero
+        # el usuario ya estaba leyendo desde el primer token — dos respuestas con
+        # el mismo total y distinto TTFT se perciben completamente distinto.
+        if "ttft_ms" not in tel:
+            tel["ttft_ms"] = round((time.perf_counter() - inicio_llm) * 1000, 1)
+        # Los contadores de tokens viajan en el ÚLTIMO chunk. Se llama en todos
+        # porque `registrar_uso` asigna (no acumula) y tolera los que vienen sin
+        # nada: así converge al valor final sin tener que adivinar cuál es el
+        # último ni retener el chunk anterior.
+        telemetria.registrar_uso(tel, parte)
         if not parte.text:
             continue
         completo += parte.text
@@ -487,11 +664,14 @@ def answer_stream(pregunta: str, historial: list[dict] | None = None,
         emitir, buffer, cerrado = _cortar_en_delimitador(buffer, DELIMITADOR_SUGERENCIAS)
         if emitir:
             yield f"data: {json.dumps({'type': 'token', 'text': emitir})}\n\n"
+    tel["llm_ms"] = round((time.perf_counter() - inicio_llm) * 1000, 1)
     if not cerrado and buffer:
         yield f"data: {json.dumps({'type': 'token', 'text': buffer})}\n\n"
 
     texto, sugerencias = _separar_sugerencias(completo)
     yield f"data: {json.dumps({'type': 'sources', 'sources': _fuentes(chunks)})}\n\n"
-    yield f"data: {json.dumps({'type': 'productos', 'productos': catalog.mencionados(texto, productos)})}\n\n"
+    evento = {"type": "productos",
+              "productos": catalog.mencionados(texto, productos)}
+    yield f"data: {json.dumps(evento)}\n\n"
     yield f"data: {json.dumps({'type': 'suggestions', 'suggestions': sugerencias})}\n\n"
     yield 'data: {"type": "done"}\n\n'

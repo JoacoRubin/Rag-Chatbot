@@ -258,3 +258,34 @@ GEMINI_TEMPERATURE = float(os.getenv("GEMINI_TEMPERATURE", "0"))
 # Alias '-latest': apunta siempre al flash-lite actual, así no se jubila de golpe
 # como los modelos de versión fija (ver bitácora, Sprint 3).
 GEMINI_MODEL = "gemini-flash-lite-latest"
+
+# ─── Router / tool calling (ver rag/router.py) ────────────────────────────────
+# Con esto en true, el catálogo SALE del prompt y se le ofrece al modelo como una
+# herramienta que pide solo cuando la pregunta la necesita.
+#
+# MEDIDO sobre el golden set completo (no estimado — leyendo usage_metadata):
+#   tokens de entrada  104.842 -> 87.221  (-17%)
+#   llamadas al LLM         41 -> 49      (+20%)
+# El saldo es NEGATIVO en el recurso que escasea: el tier gratis limita
+# PETICIONES (500/día), no tokens. Ver la tabla completa en rag/router.py.
+#
+# Default FALSE, y no es timidez: el router cambia el camino de generación, así
+# que prenderlo por defecto haría que la próxima corrida del eval mida un sistema
+# distinto del que produjo el baseline. Se prende para medir (`ROUTER_ENABLED=true
+# python eval/run_eval.py`), se compara contra el número viejo, y recién ahí se
+# decide. El mismo criterio que se usó con los modos de retrieval.
+ROUTER_ENABLED = os.getenv("ROUTER_ENABLED", "false").strip().lower() == "true"
+
+# ─── Tarifas para el costo estimado por request (ver rag/telemetria.py) ───────
+# En 0 por default, y ES LA RESPUESTA CORRECTA acá: este servicio corre en el
+# tier GRATIS de Gemini, sin tarjeta. El costo real de una request es cero.
+#
+# No se hardcodea la lista de precios del proveedor a propósito. Cambia sin
+# avisar, y un número desactualizado en un tablero es peor que un campo vacío:
+# el vacío se nota, el número viejo se cree. Vive en el entorno, que es donde
+# vive todo lo que depende del plan contratado y no del código.
+#
+# El día que el servicio pase a un tier pago se setean estas dos variables y el
+# campo `costo_usd` de los logs empieza a valer, sin tocar una línea de código.
+GEMINI_USD_POR_MILLON_IN = float(os.getenv("GEMINI_USD_POR_MILLON_IN", "0"))
+GEMINI_USD_POR_MILLON_OUT = float(os.getenv("GEMINI_USD_POR_MILLON_OUT", "0"))

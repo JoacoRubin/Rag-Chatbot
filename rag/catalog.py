@@ -21,6 +21,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -177,7 +178,8 @@ def url_imagen(ruta: str | None) -> str:
         return ""
     # `safe` incluye '%' a propósito: sin eso, una ruta que YA venía codificada
     # se volvería a codificar y '%20' terminaría como '%2520' (imagen rota).
-    return f"{config.CATALOG_IMAGE_BASE.rstrip('/')}/{urllib.parse.quote(ruta.lstrip('/'), safe='/%')}"
+    base = config.CATALOG_IMAGE_BASE.rstrip("/")
+    return f"{base}/{urllib.parse.quote(ruta.lstrip('/'), safe='/%')}"
 
 
 def mencionados(texto: str, productos: list[dict]) -> list[dict]:
@@ -207,3 +209,95 @@ def mencionados(texto: str, productos: list[dict]) -> list[dict]:
                 "disponible": p.get("disponible", True),
             })
     return encontrados
+
+
+# ═══ Consulta determinística del catálogo (la herramienta del router) ═════════
+# Hasta acá el catálogo ENTERO viajaba adentro del prompt en cada pregunta, y
+# filtrar por stock u ordenar por precio quedaba a cargo de Gemini. Eso es pedirle
+# a un modelo de lenguaje que haga aritmética y ordenamiento: la clase de tarea
+# donde falla de maneras difíciles de detectar, porque la respuesta SUENA bien.
+#
+# "El sofá más barato que tenga stock" es exactamente ese caso. Son dos
+# operaciones encadenadas —filtrar y después ordenar— y la respuesta correcta NO
+# es el primero de la lista ordenada: en este catálogo el más barato de la
+# categoría está AGOTADO.
+#
+# El router invierte los roles. El LLM decide QUÉ preguntar; esta función
+# ejecuta. Ordenar 11 productos por precio es un `sorted()`, no una inferencia.
+
+CONSULTA_ORDENES = ("precio_asc", "precio_desc")
+
+# Techo duro de resultados. Es defensa de CUOTA, no un gusto: cada producto que
+# se devuelve viaja al prompt de la segunda llamada. Un `limite=9999` inventado
+# por el modelo mandaría el catálogo entero al LLM y borraría justamente el
+# ahorro de tokens que justifica tener router.
+CONSULTA_MAX_ITEMS = 8
+
+# Piso de largo para el filtro de categoría. Sin esto, un "a" suelto matchearía
+# por substring contra todas las categorías y el filtro no filtraría nada.
+_MIN_LARGO_CATEGORIA = 3
+
+
+def _sin_acentos(texto: str) -> str:
+    """Minúsculas y sin tildes, para comparar lo que el modelo escribió."""
+    plano = unicodedata.normalize("NFKD", str(texto or ""))
+    return "".join(c for c in plano if not unicodedata.combining(c)).lower().strip()
+
+
+def categorias(productos: list[dict]) -> list[str]:
+    """
+    Las categorías que EXISTEN, derivadas del catálogo vivo.
+
+    Se le publican al modelo en la descripción de la herramienta. Sin esa lista
+    inventa filtros que no matchean nada y el bot termina diciendo "no tenemos
+    sillones" teniendo tres. Se derivan y no se hardcodean porque una lista fija
+    queda vieja con el primer producto de una categoría nueva.
+    """
+    return sorted({p.get("categoria") for p in productos if p.get("categoria")})
+
+
+def consultar(productos: list[dict], categoria: str | None = None,
+              solo_con_stock: bool = False, orden: str | None = None,
+              limite: int | None = None) -> list[dict]:
+    """
+    Filtra y ordena el catálogo. Es lo que ejecuta la app cuando el LLM pide la
+    herramienta `consultar_catalogo`.
+
+    Tolerante con lo que manda el modelo —una categoría con otra tilde, un orden
+    inventado, un límite absurdo— porque esos argumentos los escribe un LLM y no
+    un programa. Pero tolerante NO es permisivo: una categoría que no existe
+    devuelve vacío, no todo. Devolver el catálogo entero ante un filtro que no
+    matchea sería el peor default posible: el modelo pidió sillones, recibe
+    mesas, y nada indica que el filtro no se aplicó.
+    """
+    items = list(productos)
+
+    if categoria and len(_sin_acentos(categoria)) >= _MIN_LARGO_CATEGORIA:
+        buscada = _sin_acentos(categoria)
+        # Substring en los DOS sentidos: el modelo escribe tanto "sofá" (singular)
+        # como "sofás", y la categoría real es "Sofás". Exigir igualdad exacta
+        # devolvería vacío por una `s`, y eso se lee como falta de stock.
+        items = [p for p in items
+                 if (buscada in _sin_acentos(p.get("categoria"))
+                     or _sin_acentos(p.get("categoria")) in buscada)]
+
+    if solo_con_stock:
+        # La regla de negocio que antes vivía en el texto del prompt —"nunca
+        # ofrezcas como disponible algo agotado"— deja de depender de que el
+        # modelo la lea bien y pasa a ser un filtro.
+        items = [p for p in items if p.get("disponible") is not False]
+
+    if orden in CONSULTA_ORDENES:
+        # Los que no traen precio numérico van al final en los dos órdenes: un
+        # precio ausente es desconocido, no barato. La API es externa y un campo
+        # faltante no puede tumbar la consulta.
+        con_precio = [p for p in items if isinstance(p.get("precio"), (int, float))]
+        sin_precio = [p for p in items if not isinstance(p.get("precio"), (int, float))]
+        con_precio.sort(key=lambda p: p["precio"], reverse=(orden == "precio_desc"))
+        items = con_precio + sin_precio
+
+    # El recorte va DESPUÉS de ordenar. Al revés se quedaría con los N primeros
+    # de la lista original y recién ahí los ordenaría entre sí: el "más barato"
+    # saldría de una muestra arbitraria.
+    tope = CONSULTA_MAX_ITEMS if not limite or limite <= 0 else limite
+    return items[:min(tope, CONSULTA_MAX_ITEMS)]

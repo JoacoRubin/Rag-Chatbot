@@ -33,7 +33,7 @@ def cliente(monkeypatch):
 @pytest.fixture
 def sin_llm(monkeypatch):
     """Reemplaza la generación: los tests son del transporte, no del modelo."""
-    monkeypatch.setattr(main.generation, "answer", lambda p, historial=None: {
+    monkeypatch.setattr(main.generation, "answer", lambda p, historial=None, **kw: {
         "answer": "El envío a CABA sale $8.000.",
         "sources": [{"fuente": "02-envios.txt", "chunk": 0, "texto": "t",
                      "seccion": "2. COSTOS DE ENVÍO", "distancia": 0.2, "similitud": 0.8}],
@@ -42,7 +42,7 @@ def sin_llm(monkeypatch):
                        "imagenUrl": "/i.png", "imagenAbsoluta": "", "disponible": True}],
     })
 
-    def stream_falso(pregunta, historial=None, n=5):
+    def stream_falso(pregunta, historial=None, n=5, **kw):
         yield f"data: {json.dumps({'type': 'token', 'text': 'Hola '})}\n\n"
         yield f"data: {json.dumps({'type': 'token', 'text': 'mundo.'})}\n\n"
         yield f"data: {json.dumps({'type': 'sources', 'sources': []})}\n\n"
@@ -72,7 +72,7 @@ def test_ask_devuelve_la_forma_que_el_front_espera(cliente, sin_llm):
     r = cliente.post("/ask", json={"question": "¿Cuánto sale el envío?"})
     assert r.status_code == 200
     d = r.json()
-    assert set(["answer", "sources", "suggestions", "productos"]) <= set(d)
+    assert {"answer", "sources", "suggestions", "productos"} <= set(d)
     assert d["sources"][0]["seccion"] == "2. COSTOS DE ENVÍO"
 
 
@@ -128,7 +128,7 @@ def test_el_stream_se_parsea_como_lo_hace_el_front(cliente, sin_llm):
 def test_el_stream_recibe_el_historial(cliente, monkeypatch):
     visto = {}
 
-    def capturar(pregunta, historial=None, n=5):
+    def capturar(pregunta, historial=None, n=5, **kw):
         visto["historial"] = historial
         yield 'data: {"type": "done"}\n\n'
 
@@ -142,7 +142,7 @@ def test_el_stream_recibe_el_historial(cliente, monkeypatch):
 def test_si_la_generacion_falla_el_stream_emite_un_evento_de_error(cliente, monkeypatch):
     """En streaming las cabeceras ya salieron: no hay 500 posible. Lo único
     honesto es un evento de error y cerrar — y el front lo tiene que recibir."""
-    def explota(pregunta, historial=None, n=5):
+    def explota(pregunta, historial=None, n=5, **kw):
         raise RuntimeError("se rompio algo")
         yield  # pragma: no cover
 
@@ -153,7 +153,7 @@ def test_si_la_generacion_falla_el_stream_emite_un_evento_de_error(cliente, monk
 
 
 def test_el_stream_avisa_la_cuota_agotada(cliente, monkeypatch):
-    def sin_cuota(pregunta, historial=None, n=5):
+    def sin_cuota(pregunta, historial=None, n=5, **kw):
         raise RuntimeError("429 RESOURCE_EXHAUSTED quotaId: "
                            "GenerateRequestsPerDayPerProjectPerModel-FreeTier")
         yield  # pragma: no cover
@@ -168,13 +168,14 @@ def test_el_stream_avisa_la_cuota_agotada(cliente, monkeypatch):
 
 def test_sin_capacidad_es_503_por_http(cliente, monkeypatch):
     monkeypatch.setattr(main.generation, "answer",
-                        lambda p: (_ for _ in ()).throw(RuntimeError("429 RESOURCE_EXHAUSTED")))
+                        lambda p, **kw: (_ for _ in ()).throw(
+                            RuntimeError("429 RESOURCE_EXHAUSTED")))
     assert cliente.post("/ask", json={"question": "hola"}).status_code == 503
 
 
 def test_un_error_real_es_500_por_http(cliente, monkeypatch):
     monkeypatch.setattr(main.generation, "answer",
-                        lambda p: (_ for _ in ()).throw(ValueError("bug")))
+                        lambda p, **kw: (_ for _ in ()).throw(ValueError("bug")))
     r = cliente.post("/ask", json={"question": "hola"})
     assert r.status_code == 500
     assert "bug" not in r.text

@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from rag import catalog, config, embeddings, generation, retrieval
+from rag import catalog, config, embeddings, generation, retrieval, telemetria
 
 from . import ratelimit
 
@@ -337,12 +337,17 @@ def ask(payload: Pregunta, _acceso: bool = Depends(controlar_acceso)) -> dict:
     pregunta = payload.question.strip()
     if not pregunta:
         raise HTTPException(status_code=400, detail="La pregunta no puede estar vacía.")
+    # El registro viaja con la request: nada de estado global, así dos peticiones
+    # concurrentes no se pisan los tiempos.
+    tel = telemetria.nueva(ruta="/ask", turnos=len(payload.historial))
     try:
         # El historial se REENVÍA. Antes se descartaba acá en silencio: el modelo
         # `Pregunta` lo declaraba y lo validaba, Swagger lo publicaba, el cliente
         # lo mandaba y `/ask` lo tiraba. Un endpoint que acepta un campo y no lo
         # usa miente en su contrato, y encima sin dejar rastro para el que integra.
-        return generation.answer(pregunta, [t.model_dump() for t in payload.historial])
+        return generation.answer(pregunta,
+                                 [t.model_dump() for t in payload.historial],
+                                 tel=tel)
     except Exception as e:
         # El texto de la excepción NO sale al cliente. Los SDKs meten en sus
         # errores URLs internas, IDs de proyecto y fragmentos de la request; eso
@@ -351,7 +356,19 @@ def ask(payload: Pregunta, _acceso: bool = Depends(controlar_acceso)) -> dict:
         # diagnosticar— y afuera va un mensaje genérico.
         logger.exception("Fallo generando la respuesta")
         estado, mensaje = _clasificar_falla(e)
-        raise HTTPException(status_code=estado, detail=mensaje)
+        tel["error"] = type(e).__name__
+        tel["status"] = estado
+        # `from e` encadena la causa para el rastro del servidor. NO contradice lo
+        # que dice el comentario de arriba: al cliente le llega `detail=mensaje` y
+        # nada más — la cadena de excepciones vive del lado de acá, que es
+        # justamente donde hace falta para diagnosticar.
+        raise HTTPException(status_code=estado, detail=mensaje) from e
+    finally:
+        # En el `finally` a propósito: una request que FALLA es la que más ganas
+        # da de mirar después, y es justo la que un log en el camino feliz no
+        # deja. Acá quedan igual el desglose de etapas y los tokens que alcanzó
+        # a gastar antes de romperse.
+        logger.info(telemetria.linea(tel))
 
 
 def _clasificar_falla(e: Exception) -> tuple[int, str]:
@@ -379,11 +396,12 @@ def ask_stream(
     if not pregunta:
         raise HTTPException(status_code=400, detail="La pregunta no puede estar vacía.")
     historial = [t.model_dump() for t in payload.historial]
-    return StreamingResponse(_stream_protegido(pregunta, historial),
+    tel = telemetria.nueva(ruta="/ask/stream", turnos=len(payload.historial))
+    return StreamingResponse(_stream_protegido(pregunta, historial, tel),
                              media_type="text/event-stream")
 
 
-def _stream_protegido(pregunta: str, historial: list[dict]):
+def _stream_protegido(pregunta: str, historial: list[dict], tel: dict):
     """
     Envuelve el generador para que una excepción no viaje cruda por el socket.
 
@@ -391,13 +409,25 @@ def _stream_protegido(pregunta: str, historial: list[dict]):
     hay 500 posible: lo único que se puede hacer es emitir un evento de error
     prolijo y cerrar. Sin esto, el cliente ve la conexión cortarse sin motivo —o
     peor, el texto de la excepción— y el front se queda colgado esperando.
+
+    Es TAMBIÉN el lugar donde se loguea la telemetría, y tiene que ser acá: el
+    registro se termina de llenar recién cuando el stream se agota, así que
+    loguear en `ask_stream` dejaría una línea con el catálogo y el retrieval y
+    sin un solo token — los contadores viajan en el último chunk.
     """
     import json
 
     try:
-        yield from generation.answer_stream(pregunta, historial)
+        yield from generation.answer_stream(pregunta, historial, tel=tel)
     except Exception as e:
         logger.exception("Fallo generando la respuesta (streaming)")
         _, mensaje = _clasificar_falla(e)
+        tel["error"] = type(e).__name__
         yield f"data: {json.dumps({'type': 'error', 'message': mensaje})}\n\n"
         yield 'data: {"type": "done"}\n\n'
+    finally:
+        # El `finally` de un generador corre también cuando el cliente CORTA a
+        # mitad del stream (ahí llega un GeneratorExit). Eso no es un efecto
+        # colateral molesto: es la única forma de enterarse de las conversaciones
+        # que la gente abandona antes de que el bot termine de responder.
+        logger.info(telemetria.linea(tel))

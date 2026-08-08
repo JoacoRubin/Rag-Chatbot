@@ -8,10 +8,9 @@ Esto mejora la calidad (no mete contexto irrelevante), ahorra cuota gratis
 
 TDD: estos tests se escriben ANTES de la implementación (arrancan en rojo).
 """
-import pytest
 
 from rag import generation
-from rag.generation import _hay_contexto_relevante, MENSAJE_SIN_CONTEXTO
+from rag.generation import MENSAJE_SIN_CONTEXTO, _hay_contexto_relevante
 
 
 def test_sin_chunks_no_hay_contexto_relevante():

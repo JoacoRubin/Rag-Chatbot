@@ -39,6 +39,12 @@ st = pytest.importorskip(
            "Sin él no hay contra qué comparar, pero su ausencia no es un fallo del "
            "código de producción: el runtime ya no lo usa.")
 
+# Además del oráculo necesitan el ONNX exportado (465 MB, en .gitignore). El
+# `importorskip` de arriba cubre la falta de sentence-transformers; esto cubre la
+# del modelo, que si no se manifiesta como un ERROR de runtime en vez de un skip.
+# Van al carril lento, que exporta el modelo antes de correrlos.
+pytestmark = pytest.mark.requiere_artefactos
+
 
 # Tolerancia deliberadamente exigente. fp32 contra fp32 con los mismos pesos debe
 # dar diferencias del orden de 1e-6; pedir 0,9999 deja margen para el ruido de
@@ -93,7 +99,7 @@ def test_los_vectores_coinciden_con_el_modelo_original(oraculo, textos):
         f"{len(esperados)}: no están procesando el mismo lote.")
 
     peores = sorted(
-        ((_coseno(o, e), i) for i, (o, e) in enumerate(zip(obtenidos, esperados))))
+        ((_coseno(o, e), i) for i, (o, e) in enumerate(zip(obtenidos, esperados, strict=False))))
     peor_cos, peor_i = peores[0]
 
     assert peor_cos >= COSENO_MINIMO, (

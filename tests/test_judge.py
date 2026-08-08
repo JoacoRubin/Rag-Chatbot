@@ -8,7 +8,6 @@ la corrida del eval a mitad de camino.
 from eval import judge
 from eval.judge import ILEGIBLE, PUNTAJES, _parsear_veredicto
 
-
 # ─── Determinismo del juez ────────────────────────────────────────────────────
 # El juez es OTRO LLM, con su propio ruido, apilado encima del ruido del sistema
 # que mide. Sin temperatura fija, dos corridas del mismo golden set dan veredictos

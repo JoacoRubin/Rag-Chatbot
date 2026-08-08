@@ -28,6 +28,13 @@ import pytest
 
 from rag import config, ingest, retrieval
 
+# Necesitan la base vectorial YA INGESTADA, que está en .gitignore: un checkout
+# limpio de CI no la tiene. Van al carril lento del pipeline —el que primero
+# exporta el modelo e ingesta—, no al que corre en cada PR. Marcarlos no es
+# aflojar el control: es ponerlo donde el artefacto que controlan existe. Corren
+# igual antes de cada build, que es exactamente cuando importan.
+pytestmark = pytest.mark.requiere_artefactos
+
 
 def _documentos():
     """Los documentos fuente, o skip si no están (no es un fallo del código)."""
@@ -62,7 +69,7 @@ def _chunks_persistidos() -> set[tuple]:
     except RuntimeError as e:
         pytest.skip(f"No hay colección ingestada: {e}")
     return {(m["fuente"], m["chunk"], d)
-            for d, m in zip(data["documents"], data["metadatas"])}
+            for d, m in zip(data["documents"], data["metadatas"], strict=False)}
 
 
 def test_la_cantidad_de_chunks_coincide_con_el_codigo():
@@ -106,7 +113,7 @@ def test_la_base_no_tiene_colas_huerfanas():
         pytest.skip(f"No hay colección ingestada: {e}")
 
     secciones: dict[tuple, list] = {}
-    for doc, meta in zip(data["documents"], data["metadatas"]):
+    for doc, meta in zip(data["documents"], data["metadatas"], strict=False):
         clave = (meta["fuente"], meta.get("seccion", ""))
         secciones.setdefault(clave, []).append((meta["chunk"], doc))
 

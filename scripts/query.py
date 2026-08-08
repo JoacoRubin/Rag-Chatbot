@@ -30,7 +30,8 @@ def main() -> None:
     print(f"Top {len(resultados)} chunks más relevantes (menor distancia = más parecido):\n")
     for i, r in enumerate(resultados, start=1):
         vista = r["texto"][:300].replace("\n", " ")
-        print(f"── #{i} · distancia={r['distancia']:.4f} · fuente={r['fuente']} · chunk={r['chunk']}")
+        print(f"── #{i} · distancia={r['distancia']:.4f} · "
+              f"fuente={r['fuente']} · chunk={r['chunk']}")
         print(f"   {vista}...\n")
 
 

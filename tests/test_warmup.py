@@ -31,7 +31,6 @@ import pytest
 from api import main
 from rag import embeddings, generation, retrieval
 
-
 CACHES = (retrieval._corpus, retrieval._bm25, retrieval.huella_corpus,
           embeddings._sesion, generation._cliente)
 
@@ -54,6 +53,7 @@ def caches_limpios():
         c.cache_clear()
 
 
+@pytest.mark.requiere_artefactos
 def test_precalentar_deja_las_caches_cargadas(caches_limpios):
     """
     Después de precalentar, ninguna pieza pesada debe quedar sin cargar: si alguna
@@ -111,6 +111,7 @@ def test_loguea_el_tiempo_de_cada_etapa(caplog):
         "para diagnosticar nada.")
 
 
+@pytest.mark.requiere_artefactos
 def test_es_idempotente(caches_limpios):
     """
     Precalentar dos veces no debe rehacer el trabajo ni romper.

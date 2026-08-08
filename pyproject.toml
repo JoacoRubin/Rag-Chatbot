@@ -34,7 +34,18 @@ dependencies = [
 # `sentence-transformers` sigue acá y NO en las deps de runtime: es el ORÁCULO de
 # `tests/test_embeddings_onnx.py`, que compara vector contra vector el encoder ONNX
 # con el original. Sacarlo del todo dejaría la migración sin forma de verificarse.
-dev = ["pytest>=8", "sentence-transformers==5.6.0"]
+# `pyyaml` se declara aunque hoy llegue igual como transitiva de chromadb: el
+# golden set es un .yaml y `eval/` lo importa DIRECTO. Depender de que otro
+# paquete la siga arrastrando es tener una dependencia que no controlamos — el
+# día que chromadb la suelte, el CI se cae por algo que no tiene relación.
+dev = ["pytest>=8", "ruff>=0.6", "pyyaml>=6", "sentence-transformers==5.6.0"]
+
+# Carril RÁPIDO de CI: pytest y linter, sin el oráculo. Existe porque
+# `sentence-transformers` arrastra torch (~800 MB de descarga) y en el job que
+# corre en cada PR eso es la diferencia entre 2 y 12 minutos. Los tests que
+# necesitan el oráculo o el modelo exportado están marcados `requiere_artefactos`
+# y se saltan acá; corren en el carril lento, que sí los construye.
+test = ["pytest>=8", "ruff>=0.6", "pyyaml>=6"]
 
 # Solo para `scripts/export_onnx.py`, que corre en la etapa `builder` del
 # Dockerfile. torch entra ACÁ —y no en las deps— justamente para que no viaje a la
@@ -49,6 +60,46 @@ rate-firestore = ["google-cloud-firestore>=2.16"]
 packages = ["rag", "api"]
 
 # Config de pytest: los tests viven en tests/, salida compacta.
+[tool.ruff]
+# MEDIDO, no elegido de memoria: sobre 8.071 líneas del repo, 66 pasan de 88
+# columnas, 40 de 90, 10 de 95 y solo 4 de 100. El código está escrito a ~88 con
+# una cola corta, así que 100 deja el límite por encima del 99,95% de lo que ya
+# existe y esas 4 líneas se arreglan a mano. Al revés —bajar el límite y silenciar
+# la regla, o subirlo hasta que no moleste— el linter deja de decir nada.
+line-length = 100
+extend-exclude = ["models", "chroma_db", ".venv"]
+
+[tool.ruff.lint]
+# Ruleset ELEGIDO, no el default y tampoco "todo". Cuatro familias que atrapan
+# defectos reales y una de orden:
+#   E/W  errores y avisos de pycodestyle      F    pyflakes (nombres, imports)
+#   I    orden de imports (determinista)      B    bugbear (trampas del lenguaje)
+#   UP   modismos viejos de Python            C4   comprensiones innecesarias
+select = ["E", "W", "F", "I", "B", "UP", "C4"]
+
+# BLE001 (blind-except) NO está seleccionado, y es una decisión, no un olvido:
+# este proyecto usa `except Exception` a propósito en dos lugares donde es lo
+# correcto —el precalentado, que NUNCA puede tumbar el arranque, y el eval, que
+# reporta lo medido hasta el corte en vez de perder la corrida—. Un linter que
+# marca en rojo una decisión documentada entrena a la gente a ignorar el linter.
+
+[tool.ruff.lint.per-file-ignores]
+# Los tests importan a mitad de archivo a propósito: cada bloque de tests va
+# pegado al comentario que explica qué defecto real lo motivó, y mover esos
+# imports al encabezado separaría la prueba de su razón de ser.
+"tests/*" = ["E402"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    # Tests que necesitan artefactos que NO viajan en el repo: el modelo exportado
+    # a ONNX (465 MB) y/o la base vectorial ya ingestada. Los dos están en
+    # .gitignore, así que un checkout limpio no los tiene y estos tests fallarían
+    # por falta de insumos, no por un defecto del código — que es la peor clase de
+    # rojo: el que enseña a ignorar el CI.
+    #
+    # Se corren con: pytest -m requiere_artefactos (después de export_onnx + ingesta)
+    # Se saltan con:  pytest -m "not requiere_artefactos"
+    "requiere_artefactos: necesita el modelo ONNX exportado y/o la base vectorial",
+]

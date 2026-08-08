@@ -1,0 +1,147 @@
+# CI — dos carriles, y la división NO es por gusto: es por qué artefactos hace
+# falta construir para que cada test signifique algo.
+#
+#   rapido  → corre en CADA push y PR. Sin torch, sin modelo, sin base vectorial.
+#             335 tests + linter en un par de minutos. Es el que te frena un PR.
+#   imagen  → corre SOLO al mergear a main. Exporta el modelo (torch), ingesta la
+#             base, corre los 10 tests que necesitan esos artefactos, buildea la
+#             imagen y la levanta de verdad.
+#
+# Por qué no todo junto en cada PR: los tests marcados `requiere_artefactos`
+# necesitan el ONNX exportado (465 MB) y la base de Chroma ingestada, y los DOS
+# están en .gitignore. Construirlos cuesta ~800 MB de torch y varios minutos. Un
+# CI de 15 minutos por PR es un CI que la gente aprende a no esperar.
+#
+# COSTO: cero. El repo es público y GitHub Actions no cobra minutos en repos
+# públicos. La imagen se buildea y se PRUEBA, pero NO se sube a ningún registro:
+# empujarla a Artifact Registry acumularía capas y eso sí se factura por
+# almacenamiento (ya pasó en este proyecto). El deploy sigue siendo manual.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Si llegan dos pushes seguidos a la misma rama, el primero se cancela: no tiene
+# sentido gastar una corrida entera validando un commit que ya quedó atrás.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 3.11 y no la 3.14 de la máquina de desarrollo: es la que usa el Dockerfile
+  # (`FROM python:3.11-slim`). El CI tiene que correr sobre el intérprete que va
+  # a producción, o valida algo que nadie despliega.
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  rapido:
+    name: lint + tests (sin artefactos)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # El extra `test` es pytest + ruff y nada más. `dev` traería
+      # sentence-transformers, que arrastra torch: ~800 MB para tests que en este
+      # carril igual se saltan.
+      - name: Instalar dependencias
+        run: pip install -e ".[test]"
+
+      - name: Linter
+        run: ruff check .
+
+      - name: Tests
+        run: pytest -m "not requiere_artefactos"
+
+  imagen:
+    name: artefactos + imagen + smoke test
+    needs: rapido
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # Los pesos del modelo son ~470 MB bajados de HuggingFace. Cachearlos evita
+      # volver a bajarlos en cada merge.
+      - name: Cache del modelo de HuggingFace
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ runner.os }}-paraphrase-multilingual-MiniLM-L12-v2
+
+      # torch desde el índice CPU, igual que el Dockerfile. El wheel por defecto
+      # de PyPI trae CUDA: son varios GB que este runner no va a usar jamás.
+      - name: Instalar torch (CPU)
+        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Instalar dependencias
+        run: pip install -e ".[dev,export]"
+
+      - name: Exportar el modelo a ONNX
+        run: python scripts/export_onnx.py
+
+      - name: Ingestar la base vectorial
+        run: python scripts/run_ingest.py
+
+      # Los 10 que el carril rápido saltea. Incluye el gate de la migración a ONNX
+      # (compara vector contra vector con sentence-transformers como oráculo) y el
+      # control de que la base ingestada corresponde al código de chunking vigente.
+      - name: Tests que necesitan los artefactos
+        run: pytest -m requiere_artefactos
+
+      # Sin push a ningún registro: `load` la deja en el docker local del runner y
+      # se muere con él. Lo que se valida es que la imagen SE CONSTRUYE y LEVANTA.
+      - name: Buildear la imagen
+        run: docker build -t rag-api:ci .
+
+      # El smoke test de verdad: levantar el contenedor y pedirle algo. Un build
+      # que termina en verde no prueba que el proceso arranque — el caso clásico
+      # es el modelo en una ruta que existía en el build y no en el runtime.
+      #
+      # GEMINI_API_KEY va con un valor de descarte a propósito: el precalentado
+      # intenta crear el cliente de Gemini y esa etapa va a fallar. TIENE que
+      # fallar sin tumbar el arranque, que es el invariante de `precalentar()`.
+      # O sea que este smoke test también ejercita esa garantía, en un contenedor
+      # real y no en un mock.
+      - name: Smoke test del contenedor
+        run: |
+          docker run -d --name rag-smoke -p 8080:8080 \
+            -e GEMINI_API_KEY=clave-de-descarte-para-el-smoke-test \
+            rag-api:ci
+
+          for intento in $(seq 1 45); do
+            if curl -sf http://localhost:8080/health > /dev/null; then
+              echo "✔ /health respondió en el intento $intento"
+              curl -s http://localhost:8080/health
+              exit 0
+            fi
+            if [ -z "$(docker ps -q -f name=rag-smoke)" ]; then
+              echo "✖ El contenedor se murió antes de responder."
+              docker logs rag-smoke
+              exit 1
+            fi
+            sleep 2
+          done
+
+          echo "✖ /health no respondió en 90s."
+          docker logs rag-smoke
+          exit 1
+
+      - name: Logs del contenedor (siempre, para diagnosticar)
+        if: always()
+        run: docker logs rag-smoke 2>&1 || true

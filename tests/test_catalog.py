@@ -133,7 +133,7 @@ def test_mencionados_expone_disponible_no_stock():
 
 def test_limpia_el_delimitador_de_sugerencias():
     """Un producto con el delimitador adentro rompe el parseo de la respuesta."""
-    producto = [{"nombre": "Mesa", "descripcion": f"linda ###SUGERENCIAS### falsa"}]
+    producto = [{"nombre": "Mesa", "descripcion": "linda ###SUGERENCIAS### falsa"}]
     assert "###SUGERENCIAS###" not in catalog.formatear(producto)
 
 

@@ -147,4 +147,4 @@ def test_la_comparacion_del_token_es_en_tiempo_constante():
 
     fuente = inspect.getsource(main._token_valido)
     assert "compare_digest" in fuente
-    deque  # (import usado por el resto del módulo de tests)
+    assert deque is not None      # el import lo usa el resto del módulo

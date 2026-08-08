@@ -81,8 +81,29 @@ def test_solo_retrieval_NO_aprueba_el_adversarial():
 
     Tiene que salir `None` (no aplica) y quedar FUERA del promedio.
     """
-    pasada = run_eval._correr_pasada(
-        [CASO], _ModeloFalso(), _args(solo_retrieval=True), silencioso=True)
+    # Se sustituye `_recuperar` y no solo `_responder`: con `solo_retrieval` el
+    # camino que corre es el OTRO, y ese va a Chroma de verdad. Sin esto el test
+    # pasaba en local —donde hay una base ingestada— y fallaba en un checkout
+    # limpio, que es justamente donde corre el CI. Lo cazó la primera corrida del
+    # workflow: `chroma_db/` está en .gitignore, así que el runner no la tiene.
+    #
+    # No se marca `requiere_artefactos` a propósito: este test no necesita una
+    # base vectorial, necesita que la métrica devuelva None cuando no hubo
+    # respuesta. Mandarlo al carril lento seria esconder una dependencia que en
+    # realidad no existe — y sacarle cobertura al carril que corre en cada PR.
+    original = run_eval._recuperar
+    run_eval._recuperar = lambda p, h, modo=None, **kw: {
+        "answer": "", "sources": [{"fuente": "03-garantia-y-cuidado.txt",
+                                   "chunk": 0, "seccion": "", "texto": ""}]}
+    try:
+        pasada = run_eval._correr_pasada(
+            [CASO], _ModeloFalso(), _args(solo_retrieval=True), silencioso=True)
+    finally:
+        run_eval._recuperar = original
+
+    assert pasada["evaluados"] == 1, (
+        "La pasada no llegó a evaluar el caso: el fallo es del andamiaje del "
+        "test, no de la métrica.")
     assert pasada["hits_seguridad"] == [None]
     assert [h for h in pasada["hits_seguridad"] if h is not None] == []
 

@@ -101,7 +101,18 @@ jobs:
       # Los 10 que el carril rápido saltea. Incluye el gate de la migración a ONNX
       # (compara vector contra vector con sentence-transformers como oráculo) y el
       # control de que la base ingestada corresponde al código de chunking vigente.
+      # GEMINI_API_KEY de descarte, por el mismo motivo que el smoke test de más
+      # abajo: `precalentar()` carga CINCO piezas y una es el cliente de Gemini,
+      # que se niega a construirse sin key. Sin la variable, ese test reporta
+      # `['_cliente']` frío y falla — no por un defecto del warmup sino porque le
+      # falta un insumo.
+      #
+      # Alcanza con un valor cualquiera: crear el cliente NO toca la red, así que
+      # la key falsa prueba exactamente lo que este test tiene que probar (que el
+      # arranque deja las caches llenas) sin gastar una sola llamada de cuota.
       - name: Tests que necesitan los artefactos
+        env:
+          GEMINI_API_KEY: clave-de-descarte-para-el-ci
         run: pytest -m requiere_artefactos
 
       # Sin push a ningún registro: `load` la deja en el docker local del runner y

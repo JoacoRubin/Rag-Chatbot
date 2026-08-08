@@ -444,9 +444,15 @@ arbitrario" — ese valor sostiene dos invariantes a la vez: el rate limit y el 
 
 ## Pendiente / no hecho
 
-- **Nada de esto está versionado como infraestructura.** Los jobs de Scheduler y
-  la config del servicio viven solo en GCP: si se recrea el proyecto, se rehacen a
-  mano con este documento. Un Terraform sería la mejora real.
+- **La CREACIÓN de infraestructura no está versionada.** Los jobs de Scheduler,
+  los secretos y el repositorio de Artifact Registry viven solo en GCP: si se
+  recrea el proyecto, se rehacen a mano con este documento. Un Terraform sería la
+  mejora real acá.
+  El DESPLIEGUE, en cambio, ya está codificado en `deploy/deploy.sh`, con sus
+  invariantes validados antes y después (ver §"Escalado"). Se separó a propósito:
+  retrofittear Terraform sobre un Cloud Run ya desplegado exige `terraform import`
+  o destruir y recrear la URL pública que el portfolio linkea, y eso arriesga lo
+  único que hoy funciona. El script da la parte del valor que no cuesta ese riesgo.
 - El bucket de Cloud Storage para los documentos (idea original del Sprint 5)
   nunca se usó: la ingesta se hornea en la imagen vía `COPY chroma_db/`.
 
@@ -474,5 +480,19 @@ el camino crítico.
 Sin eso, `RATE_LIMIT_BACKEND=firestore` degrada a memoria en silencio (ver
 `api/main.py::_limite_ok`) y deja creyendo que hay protección distribuida.
 
-Este invariante NO está cubierto por ningún test: vive en la configuración de
-Cloud Run, no en el repo.
+Este invariante **SÍ está cubierto**, desde dos lados:
+
+- `scripts/verificar_deploy.py` lo implementa una sola vez, y
+  `tests/test_deploy_invariantes.py` lo cubre con 10 tests que corren en el
+  carril rápido de CI (la lógica es pura: no llama a gcloud ni necesita
+  credenciales).
+- `deploy/deploy.sh` lo valida ANTES de buildear y otra vez DESPUÉS, contra el
+  servicio ya desplegado.
+
+Lo que sigue sin poder atajarse desde el repo es que alguien cambie la config a
+mano desde la consola de GCP. Para eso está el control contra el servicio vivo,
+que conviene correr cada tanto:
+
+```bash
+./deploy/deploy.sh --solo-verificar
+```

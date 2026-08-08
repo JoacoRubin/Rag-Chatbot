@@ -34,6 +34,7 @@ Uso:
 """
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 
@@ -152,8 +153,15 @@ def desde_gcloud(crudo: dict) -> dict:
 
 def _leer_servicio(servicio: str, region: str) -> dict:
     """Config actual del servicio. Requiere gcloud autenticado."""
+    # `shutil.which` y no "gcloud" pelado: en Windows el ejecutable real es
+    # `gcloud.cmd` y `subprocess` no aplica PATHEXT, así que fallaba con "no está
+    # en el PATH" justo en la máquina donde gcloud SÍ está instalado — que es la
+    # máquina desde la que se despliega. Mismo arreglo que en auditoria_costos.py.
+    binario = shutil.which("gcloud")
+    if binario is None:
+        raise FileNotFoundError("gcloud")
     salida = subprocess.run(
-        ["gcloud", "run", "services", "describe", servicio,
+        [binario, "run", "services", "describe", servicio,
          f"--region={region}", "--format=json"],
         capture_output=True, text=True, check=True,
     )

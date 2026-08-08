@@ -64,7 +64,31 @@ for arg in "$@"; do
   esac
 done
 
-python="$(command -v python3 || command -v python)"
+# Elegir el intérprete NO es un detalle. `command -v python3` a secas resuelve en
+# Windows al stub de la Microsoft Store, que no tiene ninguna dependencia del
+# proyecto: el script moría en los tests de artefactos con un ModuleNotFoundError
+# que no tiene nada que ver con el deploy. Orden de preferencia:
+#   1. $PYTHON explícito, para quien tenga otro entorno
+#   2. el .venv del repo, que es donde viven las dependencias
+#   3. el del PATH, como último recurso
+if [ -n "${PYTHON:-}" ]; then
+  python="$PYTHON"
+elif [ -x "$RAIZ/.venv/Scripts/python.exe" ]; then      # Windows
+  python="$RAIZ/.venv/Scripts/python.exe"
+elif [ -x "$RAIZ/.venv/bin/python" ]; then              # Linux / macOS
+  python="$RAIZ/.venv/bin/python"
+else
+  python="$(command -v python3 || command -v python)"
+fi
+
+# Y se comprueba que ese intérprete pueda importar el proyecto ANTES de empezar.
+# Sin esto el fallo aparece recién en el paso de los tests, con un traceback de
+# import que manda a buscar el problema donde no está.
+if ! "$python" -c "import chromadb, rag" 2>/dev/null; then
+  echo "El intérprete '$python' no puede importar el proyecto." >&2
+  echo "Activá el entorno o pasá PYTHON=/ruta/al/python ./deploy/deploy.sh <tag>" >&2
+  exit 2
+fi
 
 # ─── Modo verificación: controla el servicio VIVO y no toca nada ──────────────
 # Es el caso que ningún script de deploy puede atajar solo: alguien cambia la

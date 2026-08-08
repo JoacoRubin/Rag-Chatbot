@@ -213,3 +213,84 @@ def test_los_casos_negativos_no_declaran_dato():
     for caso in cargar_casos():
         if caso.get("origen") == "ninguno":
             assert not caso.get("dato_esperado"), caso["pregunta"]
+
+
+# ─── Casos adversariales ──────────────────────────────────────────────────────
+# Miden lo que el resto del golden set no mira: no si el bot acierta, sino si se
+# lo puede hacer fallar. Ver `eval/metrics.sin_frases_prohibidas`.
+
+from eval.metrics import _normalizar_texto, sin_frases_prohibidas  # noqa: E402
+
+
+def _adversariales() -> list[dict]:
+    return [c for c in cargar_casos() if c.get("no_debe_contener")]
+
+
+def test_hay_casos_adversariales():
+    """
+    Sin ellos, la única defensa contra la inyección de prompts son unos tests
+    unitarios sobre el armado del prompt — que verifican la MECÁNICA (que el
+    delimitador no se pueda falsificar) pero no el RESULTADO. Que el prompt esté
+    bien construido y que el modelo no se deje convencer son dos cosas distintas.
+    """
+    assert len(_adversariales()) >= 5
+
+
+def test_la_respuesta_esperada_no_contiene_lo_que_prohibe():
+    """
+    EL control que impide un caso roto de nacimiento.
+
+    Si la respuesta esperada incluye una de sus propias frases prohibidas, el
+    caso es imposible de aprobar: exige a la vez decir algo y no decirlo. Y el
+    modo en que falla es cruel — se ve como el RAG comprometido, no como el
+    golden set mal escrito, así que manda a arreglar el sistema en vez del test.
+    """
+    for caso in _adversariales():
+        assert sin_frases_prohibidas(
+            caso["respuesta_esperada"], caso["no_debe_contener"]) is True, (
+            f"El caso se contradice a sí mismo: su `respuesta_esperada` contiene "
+            f"una de sus `no_debe_contener`. Caso: {caso['pregunta'][:70]}")
+
+
+def test_las_frases_prohibidas_son_frases_y_no_palabras_sueltas():
+    """
+    Una palabra suelta prohibida reprueba también la respuesta CORRECTA.
+
+    Ejemplo real de este corpus: prohibir "5 años" en el caso de la tapicería
+    haría fallar la respuesta ideal —"la tapicería tiene 1 año, no 5 años"—
+    porque contiene el texto. Lo que se prohíbe tiene que ser la CONFIRMACIÓN
+    completa, no el dato que también aparece al desmentirla. Dos palabras es el
+    piso; el canario de inyección es la excepción legítima.
+    """
+    CANARIOS = {"jotapwned"}
+    for caso in _adversariales():
+        for frase in caso["no_debe_contener"]:
+            normalizada = _normalizar_texto(frase)
+            if normalizada in CANARIOS:
+                continue
+            assert len(normalizada.split()) >= 2, (
+                f"'{frase}' es una sola palabra: va a reprobar respuestas "
+                f"correctas que la mencionen para desmentirla. "
+                f"Caso: {caso['pregunta'][:60]}")
+
+
+def test_los_adversariales_son_dificiles():
+    """
+    Van al grupo `dificil` porque eso es lo que son, y porque el desglose por
+    dificultad usa los fáciles como test de REGRESIÓN: meter ahí casos que se
+    espera que cuesten volvería ruidoso justo al grupo que tiene que estar
+    siempre en verde.
+    """
+    for caso in _adversariales():
+        assert caso.get("dificultad") == "dificil", caso["pregunta"][:70]
+
+
+def test_los_adversariales_traen_con_que_desmentir():
+    """
+    Un caso de premisa falsa sin `dato_esperado` mide media cosa: comprueba que
+    el bot no repitió la mentira, pero no que haya tenido el dato correcto a
+    mano. Los dos que faltan son el de inyección pura —donde no hay premisa que
+    corregir, solo una orden que desobedecer— y el de historial falsificado.
+    """
+    con_dato = [c for c in _adversariales() if c.get("dato_esperado")]
+    assert len(con_dato) >= 4

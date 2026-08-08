@@ -88,6 +88,42 @@ def test_el_snapshot_publicado_corresponde_al_golden_set_vigente():
         f"  python eval/run_eval.py --solo-retrieval --reporte")
 
 
+def test_cada_bloque_publicado_corresponde_al_golden_set_vigente():
+    """
+    El HUECO que tenía el guard de arriba, y por el que ya se coló un número.
+
+    `publicar()` MERGEA por bloque a propósito: una corrida `--solo-retrieval`
+    actualiza sus métricas sin borrar las de generación, que cuestan cuota. Bien
+    pensado — pero tiene un costo que no estaba cubierto: los bloques pueden
+    quedar de corridas DISTINTAS, sobre golden sets de tamaños distintos.
+
+    Pasó de verdad. Con el golden set en 42 casos, `golden_set.n` decía 42 y
+    `retrieval` decía 42, así que el test de arriba pasaba en verde — mientras
+    `generacion` seguía siendo de la corrida de 41 y publicaba
+    `seguridad_hit_rate: 1.0`, cuando la última medición real sobre 42 casos daba
+    0.833. La página mostraba el número optimista con cara de actual, y el único
+    test que vigilaba eso miraba justo el campo que sí estaba bien.
+
+    Cada bloque lleva su propio `casos_totales`. Se controlan TODOS.
+    """
+    casos = yaml.safe_load(GOLDEN.read_text(encoding="utf-8"))["casos"]
+    publicado = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+
+    viejos = {
+        nombre: bloque["casos_totales"]
+        for nombre, bloque in publicado.items()
+        if isinstance(bloque, dict) and "casos_totales" in bloque
+        and bloque["casos_totales"] != len(casos)
+    }
+    assert not viejos, (
+        f"Estos bloques del snapshot son de un golden set anterior: {viejos} "
+        f"(el vigente tiene {len(casos)} casos). El merge por bloque los dejó "
+        f"conviviendo con datos frescos, así que la página publica números viejos "
+        f"con cara de actuales. Regenerar el bloque que falta:\n"
+        f"  python eval/run_eval.py --reporte            # generación (gasta cuota)\n"
+        f"  python eval/run_eval.py --solo-retrieval --reporte   # retrieval (gratis)")
+
+
 def test_el_snapshot_declara_cuando_se_midio():
     """Un número sin fecha no se puede auditar: no hay forma de saber si describe
     el sistema de hoy o el de hace tres meses."""

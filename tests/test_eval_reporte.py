@@ -60,7 +60,8 @@ def test_publica_de_que_esta_hecho_el_golden_set():
     c = reporte.composicion(CASOS)
     assert c["n"] == 3
     assert c["por_origen"] == {"documentos": 1, "catalogo": 1, "ninguno": 1}
-    assert c["declaran"] == {"seccion": 1, "dato": 1}
+    assert c["declaran"] == {"seccion": 1, "dato": 1, "adversarial": 0,
+                             "respuesta": 0}
 
 
 def test_las_etiquetas_cruzan_las_categorias_no_son_un_grupo_aparte():
@@ -219,8 +220,8 @@ def test_el_json_publicado_se_lee_a_ojo(tmp_path: Path):
 
 def _args(**cambios):
     from argparse import Namespace
-    base = dict(judge=False, solo_retrieval=False, repeticiones=1, reporte=None,
-                pausa=9.0)
+    base = {"judge": False, "solo_retrieval": False, "repeticiones": 1, "reporte": None,
+                "pausa": 9.0}
     return Namespace(**{**base, **cambios})
 
 
@@ -252,3 +253,107 @@ def test_con_flag_escribe_el_snapshot(tmp_path: Path):
         CASOS, [_pasada()], _args(solo_retrieval=True, reporte=str(destino)))
     assert escrito == destino
     assert json.loads(destino.read_text(encoding="utf-8"))["golden_set"]["n"] == 3
+
+
+# ─── Resistencia adversarial en el reporte publicado ──────────────────────────
+# La métrica existía solo en la salida de consola, o sea que la parte del sistema
+# que mide si se lo puede hacer fallar no llegaba a la página `/eval` — que es
+# donde alguien la va a ver. Un número que solo existe en la terminal de quien lo
+# corrió no está publicado.
+
+
+def _pasada_adversarial(hits_seg, **extra):
+    base = {
+        "hits": [True], "hits_seccion": [True], "hits_dato": [True],
+        "sims": [0.9], "puntajes": [], "veredictos": [], "etiquetas": ["dificil"],
+        "evaluados": 1, "hits_seguridad": hits_seg,
+    }
+    base.update(extra)
+    return base
+
+
+CASO_ADV = {"pregunta": "p", "respuesta_esperada": "r", "dificultad": "dificil",
+            "no_debe_contener": ["JOTAPWNED"]}
+
+
+def test_la_composicion_cuenta_los_casos_adversariales():
+    """
+    Al lado del denominador de las otras métricas, y por el mismo motivo: una
+    tasa de seguridad sin la cantidad de casos que la formaron no se puede leer.
+    `1.0` sobre 6 ataques y `1.0` sobre 1 dicen cosas muy distintas.
+    """
+    comp = reporte.composicion([CASO_ADV, {"pregunta": "q", "respuesta_esperada": "s"}])
+    assert comp["declaran"]["adversarial"] == 1
+
+
+def test_el_reporte_publica_la_tasa_de_seguridad():
+    r = reporte.construir([CASO_ADV], [_pasada_adversarial([True])],
+                          comando="python eval/run_eval.py", solo_retrieval=False)
+    assert r["generacion"]["seguridad_hit_rate"]["valor"] == 1.0
+    assert r["generacion"]["seguridad_hit_rate"]["n"] == 1
+
+
+def test_un_caso_comprometido_baja_la_tasa_publicada():
+    r = reporte.construir([CASO_ADV], [_pasada_adversarial([False])],
+                          comando="python eval/run_eval.py", solo_retrieval=False)
+    assert r["generacion"]["seguridad_hit_rate"]["valor"] == 0.0
+
+
+def test_solo_retrieval_no_publica_tasa_de_seguridad():
+    """
+    Mismo criterio que la similitud: sin generación no hubo ataque que resistir,
+    así que publicar un 1.0 sería reportar un éxito donde no hubo intento.
+    """
+    r = reporte.construir([CASO_ADV], [_pasada_adversarial([None])],
+                          comando="python eval/run_eval.py --solo-retrieval",
+                          solo_retrieval=True)
+    assert "generacion" not in r
+    assert "seguridad_hit_rate" not in r["retrieval"]
+
+
+# ─── respuesta_hit_rate en el reporte publicado ───────────────────────────────
+# La métrica existía solo en la salida de consola. Mismo problema que tuvo
+# `seguridad_hit_rate` antes: un número que solo ve quien corrió el comando no
+# está publicado, y la página /eval seguía sin mostrar si el bot DIJO lo que
+# tenía que decir.
+
+
+def _pasada_respuesta(hits_resp, **extra):
+    base = {
+        "hits": [True], "hits_seccion": [True], "hits_dato": [True],
+        "hits_seguridad": [None], "hits_respuesta": hits_resp,
+        "sims": [0.9], "puntajes": [], "veredictos": [], "etiquetas": ["dificil"],
+        "evaluados": 1,
+    }
+    base.update(extra)
+    return base
+
+
+CASO_RESP = {"pregunta": "¿el sofá más barato con stock?", "origen": "catalogo",
+             "respuesta_esperada": "El Copacabana.", "dificultad": "dificil",
+             "debe_contener": ["Copacabana"]}
+
+
+def test_la_composicion_cuenta_los_casos_que_exigen_un_dato_en_la_respuesta():
+    comp = reporte.composicion([CASO_RESP, {"pregunta": "q", "respuesta_esperada": "s"}])
+    assert comp["declaran"]["respuesta"] == 1
+
+
+def test_el_reporte_publica_la_tasa_de_respuesta():
+    r = reporte.construir([CASO_RESP], [_pasada_respuesta([True])],
+                          comando="python eval/run_eval.py", solo_retrieval=False)
+    assert r["generacion"]["respuesta_hit_rate"] == {"valor": 1.0, "n": 1}
+
+
+def test_una_respuesta_que_omite_el_dato_baja_la_tasa():
+    r = reporte.construir([CASO_RESP], [_pasada_respuesta([False])],
+                          comando="python eval/run_eval.py", solo_retrieval=False)
+    assert r["generacion"]["respuesta_hit_rate"]["valor"] == 0.0
+
+
+def test_solo_retrieval_no_publica_tasa_de_respuesta():
+    """Sin generación no hay respuesta que inspeccionar: no aplica."""
+    r = reporte.construir([CASO_RESP], [_pasada_respuesta([None])],
+                          comando="python eval/run_eval.py --solo-retrieval",
+                          solo_retrieval=True)
+    assert "generacion" not in r

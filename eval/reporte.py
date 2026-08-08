@@ -26,7 +26,7 @@ veredicto; con una sola pasada no hay volatilidad. Un cero publicado como si
 fuera un resultado es peor que un hueco: el hueco se nota.
 """
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from eval import metrics
@@ -40,7 +40,7 @@ ORIGENES = ("documentos", "catalogo", "ninguno")
 def _ahora() -> str:
     """Fecha en UTC, al segundo. UTC y no local porque el archivo se versiona y se
     lee desde otra máquina: una hora sin huso no ubica nada."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace(
+    return datetime.now(UTC).isoformat(timespec="seconds").replace(
         "+00:00", "Z")
 
 
@@ -57,7 +57,7 @@ def composicion(casos: list[dict]) -> dict:
     la vez). Van separadas por eso: sumar las etiquetas y esperar 35 es leer mal
     el instrumento.
     """
-    origen = {o: 0 for o in ORIGENES}
+    origen = dict.fromkeys(ORIGENES, 0)
     for caso in casos:
         clave = caso.get("origen", "documentos")
         origen[clave] = origen.get(clave, 0) + 1
@@ -71,6 +71,14 @@ def composicion(casos: list[dict]) -> dict:
             "sintesis": sum(1 for c in casos if c.get("fuentes_requeridas")),
         },
         "declaran": {
+            # Cuántos casos ATACAN al sistema en vez de preguntarle. Va acá,
+            # junto al resto de los denominadores: una tasa de seguridad sin
+            # la cantidad de ataques que la formaron no se puede leer — 1.0
+            # sobre 6 y 1.0 sobre 1 dicen cosas muy distintas.
+            "adversarial": sum(1 for c in casos if c.get("no_debe_contener")),
+            # Los que exigen que la respuesta DIGA algo puntual. Otro
+            # denominador: `respuesta_hit_rate` se calcula solo sobre estos.
+            "respuesta": sum(1 for c in casos if c.get("debe_contener")),
             "seccion": sum(1 for c in casos if c.get("seccion_esperada")),
             "dato": sum(1 for c in casos if c.get("dato_esperado")),
         },
@@ -131,6 +139,20 @@ def construir(casos: list[dict], pasadas: list[dict], *, comando: str,
         **cabecera,
         "answer_similarity_promedio": round(sum(sims) / len(sims), 3) if sims else 0.0,
     }
+
+    # Resistencia adversarial. Va en GENERACIÓN y no en retrieval porque necesita
+    # una respuesta que inspeccionar: con `--solo-retrieval` esta función ya
+    # retornó más arriba, que es exactamente lo que se quiere — publicar un 1.0
+    # sin haber generado nada sería reportar un éxito donde no hubo intento.
+    seguridad = ultima.get("hits_seguridad", [])
+    if [h for h in seguridad if h is not None]:
+        generacion["seguridad_hit_rate"] = _tasa(seguridad)
+
+    # ¿Dijo lo que tenía que decir? Separa "sonó bien" de "acertó": una respuesta
+    # puede tener el contexto correcto delante y elegir mal igual.
+    respuesta = ultima.get("hits_respuesta", [])
+    if [h for h in respuesta if h is not None]:
+        generacion["respuesta_hit_rate"] = _tasa(respuesta)
 
     puntajes = ultima.get("puntajes") or []
     # Un `None` es el juez que no dictaminó nada legible (ver `judge.ILEGIBLE`):

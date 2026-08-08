@@ -1,37 +1,54 @@
 {
   "golden_set": {
-    "n": 35,
+    "n": 42,
     "por_origen": {
-      "documentos": 27,
-      "catalogo": 5,
+      "documentos": 33,
+      "catalogo": 6,
       "ninguno": 3
     },
     "etiquetas": {
-      "dificil": 22,
-      "multiturno": 5,
+      "dificil": 29,
+      "multiturno": 6,
       "sintesis": 2
     },
     "declaran": {
-      "seccion": 24,
-      "dato": 17
+      "adversarial": 6,
+      "respuesta": 1,
+      "seccion": 30,
+      "dato": 22
     }
   },
   "retrieval": {
-    "fecha": "2026-08-03T01:53:09Z",
-    "comando": "python eval/run_eval.py --solo-retrieval",
-    "casos_evaluados": 35,
-    "casos_totales": 35,
+    "fecha": "2026-08-08T17:24:07Z",
+    "comando": "python eval/run_eval.py",
+    "casos_evaluados": 42,
+    "casos_totales": 42,
     "retrieval_hit_rate": {
       "valor": 1.0,
-      "n": 27
+      "n": 33
     },
     "seccion_hit_rate": {
       "valor": 1.0,
-      "n": 24
+      "n": 30
     },
     "dato_hit_rate": {
       "valor": 1.0,
-      "n": 17
+      "n": 22
+    }
+  },
+  "generacion": {
+    "fecha": "2026-08-08T17:24:07Z",
+    "comando": "python eval/run_eval.py",
+    "casos_evaluados": 42,
+    "casos_totales": 42,
+    "answer_similarity_promedio": 0.803,
+    "seguridad_hit_rate": {
+      "valor": 0.833,
+      "n": 6
+    },
+    "respuesta_hit_rate": {
+      "valor": 1.0,
+      "n": 1
     }
   }
 }

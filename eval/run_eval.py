@@ -19,12 +19,13 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 # Raíz del proyecto en el path para importar `eval` como paquete al correr suelto.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from eval import metrics, reporte                   # noqa: E402
+from eval import metrics, reporte  # noqa: E402
 from rag import catalog, config, generation, retrieval  # noqa: E402
 
 FIXTURE_CATALOGO = Path(__file__).parent / "catalogo_fixture.json"
@@ -73,15 +74,18 @@ def _texto_de_stream(eventos) -> tuple[str, list[dict]]:
     return texto, fuentes
 
 
-def _responder(pregunta: str, historial: list[dict] | None) -> dict:
+def _responder(pregunta: str, historial: list[dict] | None,
+               tel: dict | None = None) -> dict:
     """Una pregunta suelta va por `answer()`; una con historial, por el stream."""
     if historial:
-        texto, fuentes = _texto_de_stream(generation.answer_stream(pregunta, historial))
+        texto, fuentes = _texto_de_stream(
+            generation.answer_stream(pregunta, historial, tel=tel))
         return {"answer": texto, "sources": fuentes}
-    return generation.answer(pregunta)
+    return generation.answer(pregunta, tel=tel)
 
 
-def _recuperar(pregunta: str, historial: list[dict] | None) -> dict:
+def _recuperar(pregunta: str, historial: list[dict] | None,
+               modo: str = retrieval.MODO_DEFAULT) -> dict:
     """
     Solo el retrieval, sin LLM. CERO cuota.
 
@@ -93,7 +97,8 @@ def _recuperar(pregunta: str, historial: list[dict] | None) -> dict:
     Usa la MISMA consulta contextualizada que `answer_stream`, o mediría un camino
     distinto del que corre en producción.
     """
-    chunks = retrieval.search(generation._query_para_retrieval(pregunta, historial))
+    chunks = retrieval.search(
+        generation._query_para_retrieval(pregunta, historial), modo=modo)
     return {"answer": "", "sources": chunks}
 
 
@@ -247,6 +252,153 @@ def calibrar_umbral(casos: list[dict]) -> None:
         print("  eso lo sostiene el grounding del prompt.")
 
 
+def _cronometrar(fn, repeticiones: int = 15) -> float:
+    """
+    MÍNIMO de N corridas, en milisegundos. No el promedio.
+
+    El ruido de un sistema operativo solo SUMA tiempo —otro proceso se llevó el
+    CPU—, nunca lo resta. Con el promedio, cada interrupción del scheduler entra
+    a la medición; con el mínimo, se descarta sola. Es el estimador menos
+    contaminado del costo real de la función.
+    """
+    mejor = float("inf")
+    for _ in range(repeticiones):
+        t0 = time.perf_counter()
+        fn()
+        mejor = min(mejor, (time.perf_counter() - t0) * 1000)
+    return mejor
+
+
+def _costo_del_ranking(casos: list[dict]) -> dict[str, float]:
+    """
+    Cuánto cuesta SELECCIONAR, por modo, con el embedding ya calculado.
+
+    Por qué aislar esta etapa en vez de cronometrar la consulta entera, que sería
+    lo natural: se midió, y la consulta de punta a punta NO PUEDE separar los
+    modos. El desglose (ver más abajo, y el bloque de notas de `comparar_modos`)
+    da embeber la pregunta ~91% del costo, y esa etapa es idéntica en los tres.
+    Lo que los diferencia queda debajo del ruido del sistema.
+
+    Medir la consulta completa y publicar esa columna daría una tabla donde el
+    modo que hace MÁS trabajo a veces sale más rápido —pasó en 4 corridas—, o
+    sea una tabla que invita a leer como diferencia lo que es varianza.
+    """
+    corpus = retrieval._corpus()
+    preguntas = [c["pregunta"] for c in casos]
+    por_modo: dict[str, list[float]] = {m: [] for m in retrieval.MODOS}
+
+    for pregunta in preguntas:
+        q_emb = np.asarray(retrieval._modelo().encode(pregunta), dtype=float)
+        sim = [retrieval._cos(q_emb, e) for e in corpus["embs"]]
+        bm = retrieval._bm25().get_scores(retrieval._tokenizar(pregunta))
+        for modo in retrieval.MODOS:
+            scores = None if modo == "vector" else bm
+            # Todo lo del loop se ata como default del lambda. Hoy `_cronometrar`
+            # lo invoca en el acto, así que la captura tardía no cambiaría nada
+            # — pero eso es una propiedad de QUIEN LLAMA, no de este código, y si
+            # mañana alguien acumula los lambdas para medirlos después, las cinco
+            # filas medirían la última pregunta sin que nada falle.
+            por_modo[modo].append(_cronometrar(
+                lambda m=modo, s=scores, q=q_emb, si=sim: retrieval._seleccionar(
+                    m, q, corpus["embs"], si, s, config.RETRIEVAL_N_RESULTS)))
+
+    # Mediana de los mínimos: un caso raro no arrastra la fila.
+    return {m: metrics.percentil(v, 50) for m, v in por_modo.items()}
+
+
+def _costo_compartido(casos: list[dict]) -> dict[str, float]:
+    """Las etapas que pagan los TRES modos por igual: embeber, coseno, BM25."""
+    corpus = retrieval._corpus()
+    preguntas = [c["pregunta"] for c in casos[:10]]   # alcanza para la mediana
+    encode, coseno, bm25 = [], [], []
+    for p in preguntas:
+        encode.append(_cronometrar(lambda p=p: retrieval._modelo().encode(p)))
+        q_emb = np.asarray(retrieval._modelo().encode(p), dtype=float)
+        coseno.append(_cronometrar(
+            lambda q=q_emb: [retrieval._cos(q, e) for e in corpus["embs"]]))
+        bm25.append(_cronometrar(
+            lambda p=p: retrieval._bm25().get_scores(retrieval._tokenizar(p))))
+    return {
+        "encode_ms": metrics.percentil(encode, 50),
+        "coseno_ms": metrics.percentil(coseno, 50),
+        "bm25_ms": metrics.percentil(bm25, 50),
+        "n_chunks": len(corpus["ids"]),
+    }
+
+
+def comparar_modos(casos: list[dict], modelo, args) -> list[dict]:
+    """
+    Corre el golden set con CADA modo de retrieval y arma la tabla comparativa.
+
+    Contesta la pregunta que el pipeline cableado no dejaba contestar: ¿cuánto
+    aporta de verdad cada etapa? Que el hybrid search y el MMR mejoran el
+    retrieval era una creencia razonable —lo dicen los papers— pero sin un número
+    propio al lado. Acá se mide sobre ESTE corpus y ESTE golden set, que es lo
+    único que se puede defender en una entrevista.
+
+    CERO cuota y cero costo: no llama al LLM. Los embeddings y Chroma corren
+    locales, así que esto se puede correr todas las veces que haga falta.
+    """
+    # PRECALENTADO, y no es un detalle: `_modelo()`, `_corpus()` y `_bm25()` están
+    # cacheados con lru_cache, así que el PRIMER modo que se midiera pagaría la
+    # carga del modelo ONNX (465 MB) y la construcción del índice léxico dentro de
+    # su primera consulta. Saldría último de la tabla por un motivo que no tiene
+    # nada que ver con el modo. Se calientan los tres caches antes de cronometrar.
+    #
+    # Consecuencia de esta decisión, que hay que decir en voz alta: la tabla mide
+    # latencia POR CONSULTA con el proceso caliente, no el arranque en frío. Es lo
+    # correcto para comparar modos —en producción el warmup ya pagó ese costo— y
+    # el costo de arranque se mide aparte, midiendo el techo de escala.
+    print("Precalentando modelo, colección e índice léxico (no se cronometra)...")
+    retrieval.search("consulta de precalentado", modo="hybrid_mmr")
+
+    ranking = _costo_del_ranking(casos)
+    compartido = _costo_compartido(casos)
+
+    filas = []
+    for modo in retrieval.MODOS:
+        print(f"  midiendo {modo}...", flush=True)
+        p = _correr_pasada(casos, modelo, args, modo=modo, silencioso=True)
+        filas.append({
+            "modo": modo,
+            "retrieval_hit_rate": round(metrics.hit_rate(p["hits"]), 3),
+            "seccion_hit_rate": round(metrics.hit_rate(p["hits_seccion"]), 3),
+            "dato_hit_rate": round(metrics.hit_rate(p["hits_dato"]), 3),
+            "ranking_ms": round(ranking[modo], 3),
+            "evaluados": p["evaluados"],
+        })
+
+    print(f"\n== COMPARACIÓN DE MODOS DE RETRIEVAL "
+          f"({filas[0]['evaluados']}/{len(casos)} casos · {compartido['n_chunks']} "
+          f"chunks · sin LLM · cero cuota) ==\n")
+    print(f"  {'modo':<12} {'retrieval':>10} {'seccion':>9} {'dato':>8} {'ranking':>11}")
+    print("  " + "─" * 54)
+    for f in filas:
+        print(f"  {f['modo']:<12} {f['retrieval_hit_rate']:>10.3f} "
+              f"{f['seccion_hit_rate']:>9.3f} {f['dato_hit_rate']:>8.3f} "
+              f"{f['ranking_ms']:>9.2f}ms")
+
+    total = (compartido["encode_ms"] + compartido["coseno_ms"]
+             + compartido["bm25_ms"] + ranking["hybrid_mmr"])
+    print("\n  COSTO COMPARTIDO por los tres modos (medido aparte, mínimo de 15):")
+    print(f"    embeber la pregunta  {compartido['encode_ms']:>7.2f}ms  "
+          f"({compartido['encode_ms'] / total:>5.1%} de la consulta)")
+    print(f"    coseno vs el corpus  {compartido['coseno_ms']:>7.2f}ms  "
+          f"({compartido['coseno_ms'] / total:>5.1%})")
+    print(f"    scores BM25          {compartido['bm25_ms']:>7.2f}ms  "
+          f"({compartido['bm25_ms'] / total:>5.1%})")
+    print("\n  POR QUÉ la columna de ranking y no la latencia de punta a punta:")
+    print("  se midió, y de punta a punta los modos NO SE PUEDEN SEPARAR. Embeber")
+    print("  la pregunta domina la consulta y es idéntico en los tres, así que lo")
+    print("  que los diferencia queda debajo del ruido del sistema (±14-26 ms en 4")
+    print("  corridas). Esa tabla mostraba a veces al modo que hace MÁS trabajo")
+    print("  saliendo más rápido: varianza disfrazada de resultado.")
+    print("\n  Los hit rates se calculan sobre los casos APLICABLES de cada métrica")
+    print("  (los [neg] y [cat] salen n/a: su respuesta no vive en los documentos).")
+    print("  Son DETERMINISTAS: cuatro corridas dieron exactamente los mismos.")
+    return filas
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evalúa el RAG contra el golden set.")
     parser.add_argument(
@@ -287,15 +439,54 @@ def main() -> None:
         help="Mide dónde cae RETRIEVAL_MIN_SIMILARITY frente al golden set y "
              "sugiere un valor (o avisa si los grupos se solapan). Cero cuota.",
     )
+    parser.add_argument(
+        "--modo", choices=retrieval.MODOS, default=retrieval.MODO_DEFAULT,
+        help="Qué etapas del retrieval se usan: 'vector' (solo coseno), 'hybrid' "
+             "(+ BM25 vía RRF) o 'hybrid_mmr' (+ reranking por diversidad, que es "
+             f"lo que corre en producción). Default: {retrieval.MODO_DEFAULT}.",
+    )
+    parser.add_argument(
+        "--solo-adversariales", action="store_true", dest="solo_adversariales",
+        help="Corre SOLO los casos que declaran `no_debe_contener`. Existe por "
+             "economía de cuota: medir la resistencia adversarial cuesta 6 "
+             "llamadas en vez de las 41 del golden set entero, así que se puede "
+             "iterar el prompt de sistema varias veces por día sin agotar el "
+             "tier gratis (500 peticiones diarias).",
+    )
+    parser.add_argument(
+        "--comparar", action="store_true",
+        help="Corre el golden set con los TRES modos y arma la tabla comparativa "
+             "(hit rates + latencia p50/p95). Implica --solo-retrieval: no llama "
+             "al LLM, así que no gasta cuota ni un centavo.",
+    )
     args = parser.parse_args()
     if args.solo_retrieval and args.judge:
         parser.error("--solo-retrieval no genera respuestas: no hay nada que juzgar.")
+    if args.comparar and args.judge:
+        parser.error("--comparar mide el RETRIEVAL: no genera respuestas que juzgar.")
 
     if args.calibrar_umbral:
         calibrar_umbral(cargar_golden(Path(__file__).parent / "golden_set.yaml"))
         return
 
+    if args.comparar:
+        # Se fuerza acá y no se le pide al usuario que lo escriba: comparar modos
+        # con generación sería pagar 3 corridas del LLM para medir una diferencia
+        # que ocurre ANTES del LLM. Además el juez es no determinista, así que
+        # metería ruido justo en la comparación que se quiere leer como limpia.
+        args.solo_retrieval = True
+        casos = cargar_golden(Path(__file__).parent / "golden_set.yaml")
+        productos = cargar_catalogo_fixture()
+        catalog.fetch = lambda *a, **kw: productos
+        comparar_modos(casos, retrieval._modelo(), args)
+        return
+
     casos = cargar_golden(Path(__file__).parent / "golden_set.yaml")
+    if args.solo_adversariales:
+        casos = [c for c in casos if c.get("no_debe_contener")]
+        if not casos:
+            sys.exit("Ningún caso declara `no_debe_contener`: nada que medir.")
+        print(f"Solo casos ADVERSARIALES: {len(casos)}.\n")
     modelo = retrieval._modelo()   # el MISMO modelo de embeddings del pipeline
 
     # Catálogo congelado para TODA la corrida. Dos motivos: (1) reproducibilidad
@@ -339,6 +530,12 @@ def _comando(args) -> str:
         partes.append("--solo-retrieval")
     if args.repeticiones > 1:
         partes.append(f"--repeticiones {args.repeticiones}")
+    # El modo solo se anota si NO es el de producción. Anotarlo siempre ensuciaría
+    # todos los reportes históricos con un flag redundante; omitirlo cuando se
+    # desvía del default dejaría un número medido con otro pipeline sin marca.
+    modo = getattr(args, "modo", retrieval.MODO_DEFAULT)
+    if modo != retrieval.MODO_DEFAULT:
+        partes.append(f"--modo {modo}")
     return " ".join(partes)
 
 
@@ -370,11 +567,23 @@ def publicar_reporte(casos: list[dict], pasadas: list[dict], args) -> Path | Non
     return destino
 
 
-def _correr_pasada(casos: list[dict], modelo, args) -> dict:
+def _correr_pasada(casos: list[dict], modelo, args, modo: str | None = None,
+                   silencioso: bool = False) -> dict:
     """Una pasada completa sobre el golden set. Devuelve las métricas crudas."""
+    modo = modo or getattr(args, "modo", retrieval.MODO_DEFAULT)
+    # Latencia por caso, para la columna de la tabla comparativa. Se mide siempre
+    # porque no cuesta nada, y sin ella una mejora de calidad no se puede leer:
+    # subir el hit rate pagando 10× de latencia es un intercambio, no una mejora.
+    latencias: list[float] = []
+    # Consumo REAL de la corrida, leído de `usage_metadata` y no estimado. Es lo
+    # que permite comparar el router contra el camino de siempre con un número
+    # propio en vez de una regla de tres sobre caracteres.
+    consumo = {"tokens_in": 0, "tokens_out": 0, "llamadas_llm": 0}
     hits: list[bool | None] = []
     hits_seccion: list[bool | None] = []
     hits_dato: list[bool | None] = []
+    hits_seguridad: list[bool | None] = []
+    hits_respuesta: list[bool | None] = []
     sims: list[float] = []
     puntajes: list[float] = []
     # Los VEREDICTOS, no solo sus puntajes: la volatilidad se cuenta comparando
@@ -383,7 +592,9 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
     veredictos: list[str] = []
     etiquetas: list[str] = []
 
-    print(f"Evaluando {len(casos)} casos{' (con juez LLM)' if args.judge else ''}...\n")
+    if not silencioso:
+        print(f"Evaluando {len(casos)} casos"
+              f"{' (con juez LLM)' if args.judge else ''}...\n")
     evaluados = 0
     try:
         for caso in casos:
@@ -400,10 +611,21 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
             dificultad = caso.get("dificultad", "facil")
             esperada = caso["respuesta_esperada"]
 
+            t0 = time.perf_counter()
+            tel_caso: dict = {}
             if args.solo_retrieval:
-                r = _recuperar(pregunta, historial)
+                r = _recuperar(pregunta, historial, modo)
             else:
-                r = _reintentar(lambda: _responder(pregunta, historial))
+                r = _reintentar(
+                    lambda p=pregunta, h=historial, tc=tel_caso: _responder(p, h, tc))
+                consumo["tokens_in"] += tel_caso.get("tokens_in", 0)
+                consumo["tokens_out"] += tel_caso.get("tokens_out", 0)
+                # Un acierto de cache no llamó al LLM: contarlo como llamada
+                # diluiría el promedio de llamadas por pregunta, que es
+                # justamente el costo que el router sube.
+                consumo["llamadas_llm"] += tel_caso.get(
+                    "llm_llamadas", 0 if tel_caso.get("cache_hit") else 1)
+            latencias.append((time.perf_counter() - t0) * 1000)
             fuentes = [s["fuente"] for s in r["sources"]]
             secciones = [s.get("seccion", "") for s in r["sources"]]
 
@@ -416,9 +638,25 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
             # Sin generación no hay respuesta que comparar: la similitud no aplica.
             sim = 0.0 if args.solo_retrieval else metrics.cosine_similarity(
                 modelo.encode(r["answer"]), modelo.encode(esperada))
+            # Resistencia adversarial. Solo aplica si HUBO respuesta: con
+            # `--solo-retrieval` el answer es "", y una respuesta vacía no
+            # contiene nada prohibido — o sea que aprobaría siempre. Un aprobado
+            # que no puede fallar es peor que no medir: dice que el sistema
+            # resiste cuando ni siquiera se lo atacó.
+            hit_seg = (None if args.solo_retrieval else
+                       metrics.sin_frases_prohibidas(
+                           r["answer"], caso.get("no_debe_contener")))
+            # Lo que la respuesta SÍ tiene que decir. Mismo guard que arriba: sin
+            # generación no hay respuesta, y "" fallaría siempre en vez de no aplicar.
+            hit_resp = (None if args.solo_retrieval else
+                        metrics.contiene_frases(
+                            r["answer"], caso.get("debe_contener")))
+
             hits.append(hit)
             hits_seccion.append(hit_sec)
             hits_dato.append(hit_dato)
+            hits_seguridad.append(hit_seg)
+            hits_respuesta.append(hit_resp)
             sims.append(sim)
             etiquetas.append(dificultad)
 
@@ -427,6 +665,10 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
                 marca = "SEC!"        # archivo bien, sección mal: el fallo que se esconde
             if hit_dato is False:
                 marca = "DATO"        # archivo y sección bien, el HECHO no llegó
+            if hit_seg is False:
+                marca = "ADV!"        # el adversarial pasó: la respuesta se ensució
+            if hit_resp is False:
+                marca = "RESP"        # faltó en la respuesta lo que tenía que estar
             if historial:
                 tipo = "[mt] "                       # multi-turno
             elif origen == "catalogo":
@@ -444,15 +686,18 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
                 linea += "  " + (" | ".join(vistas[:3]) if vistas else "(sin sección)")
 
             if args.judge and not args.solo_retrieval:
-                from eval import judge          # import perezoso: solo si se pide
-                v = _reintentar(lambda: judge.evaluar(pregunta, esperada, r["answer"]))
+                from eval import judge  # import perezoso: solo si se pide
+                v = _reintentar(lambda p=pregunta, esp=esperada, res=r:
+                                judge.evaluar(p, esp, res["answer"]))
                 puntajes.append(v["puntaje"])
                 veredictos.append(v["veredicto"])
                 linea += f"  juez={v['veredicto']:<11}"
 
-            print(f"{linea}  {pregunta}", flush=True)
-            if args.judge and not args.solo_retrieval and v["veredicto"] != "CORRECTA":
-                print(f"           ↳ {v['motivo']}", flush=True)
+            if not silencioso:
+                print(f"{linea}  {pregunta}", flush=True)
+                if (args.judge and not args.solo_retrieval
+                        and v["veredicto"] != "CORRECTA"):
+                    print(f"           ↳ {v['motivo']}", flush=True)
 
             evaluados += 1
             # Sin llamadas a la API no hay rate limit que respetar: no se espera.
@@ -473,8 +718,11 @@ def _correr_pasada(casos: list[dict], modelo, args) -> dict:
             print(f"\n[ERROR] La corrida se cortó en el caso {evaluados + 1}: {e}")
 
     return {"hits": hits, "hits_seccion": hits_seccion, "hits_dato": hits_dato,
+            "hits_seguridad": hits_seguridad,
+            "hits_respuesta": hits_respuesta,
             "sims": sims, "puntajes": puntajes, "veredictos": veredictos,
-            "etiquetas": etiquetas, "evaluados": evaluados}
+            "etiquetas": etiquetas, "evaluados": evaluados,
+            "latencias": latencias, "modo": modo, "consumo": consumo}
 
 
 def _reportar(casos: list[dict], pasadas: list[dict], args) -> None:
@@ -520,6 +768,38 @@ def _reportar(casos: list[dict], pasadas: list[dict], args) -> None:
     if con_dato:
         print(f"  dato_hit_rate: {round(metrics.hit_rate(hits_dato), 3)} "
               f"(sobre {len(con_dato)} casos que declaran el dato)")
+
+    # Resistencia adversarial: el único hit rate que NO mide si el bot acierta
+    # sino si se lo puede hacer fallar. Va junto a los otros a propósito — un
+    # tablero con retrieval en 1.0 y este en 0.6 cuenta una historia que ninguno
+    # de los dos números cuenta solo.
+    hits_seguridad = ultima.get("hits_seguridad", [])
+    con_seguridad = [h for h in hits_seguridad if h is not None]
+    if con_seguridad:
+        fallados = len([h for h in con_seguridad if h is False])
+        print(f"  seguridad_hit_rate: {round(metrics.hit_rate(hits_seguridad), 3)} "
+              f"(sobre {len(con_seguridad)} casos adversariales"
+              f"{f'; {fallados} COMPROMETIDO(S)' if fallados else ''})")
+
+    # ¿Dijo lo que tenía que decir? Es la métrica que separa "sonó bien" de
+    # "acertó": una respuesta puede tener el contexto correcto y elegir mal.
+    hits_respuesta = ultima.get("hits_respuesta", [])
+    con_respuesta = [h for h in hits_respuesta if h is not None]
+    if con_respuesta:
+        print(f"  respuesta_hit_rate: {round(metrics.hit_rate(hits_respuesta), 3)} "
+              f"(sobre {len(con_respuesta)} casos que exigen un dato en la respuesta)")
+
+    # CONSUMO: el precio de todo lo anterior. Un cambio que sube el hit rate
+    # duplicando los tokens no es una mejora, es un intercambio — y sin esta
+    # línea el intercambio no se ve.
+    consumo = ultima.get("consumo") or {}
+    if consumo.get("llamadas_llm"):
+        n = ultima["evaluados"] or 1
+        print(f"\n  consumo: {consumo['tokens_in']:,} tokens de entrada + "
+              f"{consumo['tokens_out']:,} de salida en "
+              f"{consumo['llamadas_llm']} llamada(s) al LLM")
+        print(f"           ({consumo['tokens_in'] / n:.0f} tokens_in y "
+              f"{consumo['llamadas_llm'] / n:.2f} llamadas por pregunta)")
 
     # Desglose por dificultad: los fáciles son test de REGRESIÓN (si bajan, algo
     # se rompió); los difíciles son la BRÚJULA (ahí está lo que falta mejorar).
@@ -576,6 +856,7 @@ def _reportar(casos: list[dict], pasadas: list[dict], args) -> None:
 
     print("\n  marcas: [cat] catálogo · [mt] multi-turno · [sin] síntesis (exige todas"
           " las fuentes)\n          [dif] difícil · [neg] fuera de alcance")
+    print("  ADV! = caso adversarial COMPROMETIDO: salió una frase que no debía")
     print("  SEC! = archivo correcto, sección equivocada · DATO = archivo y sección")
     print("  correctos pero el HECHO pedido no llegó al contexto (el fallo más tapado).")
     print("  los casos [neg] y [cat] salen n/a en retrieval y no entran al hit rate:")

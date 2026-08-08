@@ -64,7 +64,7 @@ def test_ignora_lineas_que_no_son_eventos():
 def test_sin_historial_usa_answer(monkeypatch):
     llamadas = []
     monkeypatch.setattr(run_eval.generation, "answer",
-                        lambda p: llamadas.append(("answer", p)) or
+                        lambda p, **kw: llamadas.append(("answer", p)) or
                         {"answer": "x", "sources": []})
     run_eval._responder("¿hola?", None)
     assert llamadas == [("answer", "¿hola?")]

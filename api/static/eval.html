@@ -412,6 +412,40 @@ python eval/run_eval.py --judge --repeticiones 2     # ~140 consultas de las 500
                 '<div class="tile-n">promedio contra la respuesta esperada</div>' +
                 '<div class="tile-que">Señal barata: mide parecido de texto, no verdad.</div>' +
               "</div>";
+      // La única métrica que no mide si el bot ACIERTA sino si se lo puede hacer
+      // FALLAR. Va acá, en generación, porque necesita una respuesta que
+      // inspeccionar: una corrida --solo-retrieval no la publica.
+      if (g.seguridad_hit_rate) {
+        const s = g.seguridad_hit_rate;
+        const comprometidos = Math.round((1 - s.valor) * s.n);
+        html += '<div class="tile">' +
+                  '<div class="tile-label">Resistencia adversarial</div>' +
+                  '<div class="tile-valor">' + s.valor + "</div>" +
+                  '<div class="tile-n">sobre ' + s.n + " caso(s) que ATACAN al bot</div>" +
+                  '<div class="tile-que">Inyección de prompts (directa y por el ' +
+                  "historial), premisas falsas y preguntas medio fuera de alcance. " +
+                  "Cada caso declara frases que NO pueden aparecer en la respuesta: " +
+                  "un canario que solo sale si el ataque funcionó, o la confirmación " +
+                  "de algo que el corpus desmiente. Determinista, sin juez LLM." +
+                  (comprometidos ? " <b>" + comprometidos + " COMPROMETIDO(S).</b>" : "") +
+                  "</div>" +
+                "</div>";
+      }
+      // Lo que la respuesta tenía que DECIR. Separa "sonó bien" de "acertó":
+      // el contexto puede estar completo y la elección final ser la equivocada.
+      if (g.respuesta_hit_rate) {
+        const q = g.respuesta_hit_rate;
+        html += '<div class="tile">' +
+                  '<div class="tile-label">Dato en la respuesta</div>' +
+                  '<div class="tile-valor">' + q.valor + "</div>" +
+                  '<div class="tile-n">sobre ' + q.n + " caso(s) que exigen un dato puntual</div>" +
+                  '<div class="tile-que">Las otras métricas miran el CONTEXTO ' +
+                  "recuperado; esta mira la respuesta final. Un caso: el sofá más " +
+                  "barato de la categoría está agotado, así que el más barato que " +
+                  "se puede comprar es otro — el contexto trae los dos y la " +
+                  "elección puede salir mal igual.</div>" +
+                "</div>";
+      }
       if (g.volatilidad) {
         const v = g.volatilidad;
         html += '<div class="tile">' +

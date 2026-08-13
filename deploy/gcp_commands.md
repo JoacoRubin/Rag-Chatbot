@@ -262,20 +262,31 @@ gcloud artifacts repositories set-cleanup-policies rag \
   { "name": "delete-untagged", "action": { "type": "Delete" },
     "condition": { "tagState": "UNTAGGED", "olderThan": "3d" } },
   { "name": "delete-old", "action": { "type": "Delete" },
-    "condition": { "olderThan": "30d" } }
+    "condition": { "olderThan": "7d" } }
 ]
 ```
 
-⚠️ **Las reglas `Keep` GANAN sobre las `Delete`.** Por eso `keep-minimum-1` es la
-red de seguridad: pase lo que pase con las otras dos reglas, la imagen que Cloud Run
-está sirviendo NUNCA se borra. Sin esa regla, `delete-old` (>30 d) borraría la imagen
-en producción de un servicio que hace un mes que no se redeploya, y el próximo cold
-start fallaría.
+⚠️ **`delete-untagged` NO alcanza: `deploy.sh` taggea cada build.** La regla de las
+untagged parece la que limpia el goteo, y no limpia nada — `deploy/deploy.sh` buildea
+con una tag nueva por deploy (`v12`, `meta`, `obs-evals`…), así que toda imagen vieja
+nace **tagueada** y la única regla que la alcanza es `delete-old`. Con la ventana
+original de 30 d, cada deploy dejaba 612 MB estacionados un mes. Medido el 2026-08-13:
+dos imágenes tagueadas, 1,22 GB, ~$0,07/mes por una sola que sobraba. **Por eso la
+ventana bajó de 30 d a 7 d.** Si algún día los deploys dejan de taggear, `delete-old`
+deja de ser la regla que importa y vuelve a serlo `delete-untagged`.
+
+⚠️ **`keep-minimum-1` protege la imagen MÁS RECIENTE, no la DESPLEGADA.** Coinciden
+mientras el último deploy sea el que está sirviendo — que es el caso normal, pero no
+un invariante. Después de un rollback a una imagen anterior, la que Cloud Run sirve ya
+no es la más nueva, y `delete-old` la borra al cumplir la ventana. **Un rollback no se
+hace apuntando a una imagen vieja: se rebuildea desde git y se deploya de nuevo.**
 
 ⚠️ **`keepCount: 1` significa que NO hay rollback.** Es una decisión consciente: con
-0,88 GB por imagen y 0,5 GB de free tier, cada versión extra retenida se paga. Si un
-deploy sale mal, se rebuildea desde git. Para subir a 3 (y recuperar rollback a costa
-de ~$0,17/mes más), cambiar `keepCount` en `deploy/cleanup-policy.json` y reaplicar.
+0,61 GB por imagen (multi-etapa; eran 0,88 GB cuando torch viajaba en la imagen final)
+y 0,5 GB de free tier, cada versión extra retenida se paga entera — las capas **no se
+deduplican entre builds**, así que dos imágenes son 1,22 GB, no 0,61 + delta. Para
+subir a 3 (y recuperar rollback a costa de ~$0,12/mes más), cambiar `keepCount` en
+`deploy/cleanup-policy.json` y reaplicar.
 
 ⚠️ **`--no-dry-run` es lo que la vuelve real.** Sin esa flag la política se guarda
 pero solo *reporta* en los logs lo que borraría, sin borrar nada. Verificar con:
@@ -408,12 +419,12 @@ eso lo paga el visitante de la demo. Si alguna vez se encara, que sea por el col
 
 ## 8. Alertas de presupuesto
 
-Ya existen dos, y **cubren de sobra** (verificado 2026-08-01):
+Ya existen dos, y **cubren de sobra** (verificado 2026-08-13):
 
 | Nombre | Monto | Alcance | Umbrales |
 |---|---|---|---|
 | `$1 Alerta de presupuesto mensual` | USD 1 | toda la cuenta de facturación | 50 / 90 / 100 / 150 % |
-| `alerta-rag-hj` | USD 5 | `projects/505192322875` | 50 / 90 / 100 % |
+| `alerta-rag-hj` | USD 1,30 | `projects/505192322875` | 50 / 90 / 100 / 150 % |
 
 La de USD 1 dispara su primer aviso en **USD 0,50** — muy por debajo de cualquier
 desvío relevante para este proyecto. No hace falta ninguna más: un tercer presupuesto
@@ -423,19 +434,70 @@ solapado solo agrega mails, no información.
 gcloud billing budgets list --billing-account=01CB2B-270C8A-110680
 ```
 
+🚨 **`thresholdPercent` es una FRACCIÓN, no un porcentaje.** `0.5` es 50 %, `1.0` es
+100 %, `1.5` es 150 %. Y `0.01` es **1 %**, no 1 % de nada razonable: sobre un budget
+de USD 1,30 es un tripwire armado en **USD 0,013**.
+
+`alerta-rag-hj` tenía exactamente eso — `[0.5, 0.9, 1.0, 0.01]`, con el `0.01` donde
+el otro presupuesto tiene `1.5` — y mandaba un mail todos los meses alrededor del
+día 3 por un centavo y medio. Corregido el 2026-08-13. **Una alerta que grita por
+nada no es una alerta: es ruido, y el ruido hace tomar malas decisiones** — esta casi
+motivó apagar la demo del portfolio para ahorrar doce centavos al año.
+
+```bash
+# El flag NO es --threshold-rule (no existe): es --add-threshold-rule,
+# y para reemplazar la lista entera hay que combinarlo con --clear-threshold-rules.
+gcloud billing budgets update <BUDGET_ID> \
+  --billing-account=01CB2B-270C8A-110680 \
+  --clear-threshold-rules \
+  --add-threshold-rule=percent=0.5,basis=current-spend \
+  --add-threshold-rule=percent=0.9,basis=current-spend \
+  --add-threshold-rule=percent=1.0,basis=current-spend \
+  --add-threshold-rule=percent=1.5,basis=current-spend
+```
+
+El monto de USD 1,30 es un `specifiedAmount` escrito a mano, no un número calculado.
+GCP también acepta `lastPeriodAmount`, que auto-ajusta el budget al gasto del mes
+anterior; acá no se usa. Si el monto parece arbitrario es porque lo es.
+
 🚨 **Un presupuesto de GCP es una ALERTA, no un TOPE.** Avisa; no frena nada. Se puede
 tener un budget de USD 1 y gastar USD 500 — GCP manda mails mientras se gastan. **No
 existe un botón de "no me cobres más de X".**
 
 El único freno real es un kill-switch (budget → Pub/Sub → Cloud Function que deshabilita
-el billing del proyecto). **Deliberadamente NO se implementó**: deshabilitar el billing
-apaga el proyecto entero. Para una pieza de portfolio en búsqueda laboral, que un
-reclutador entre y encuentre el servicio muerto es peor que pagar unos dólares.
+el billing del proyecto). **Deliberadamente NO se implementó**, y hay tres razones, no
+una (reevaluado el 2026-08-13; la cuenta tiene `roles/billing.admin`, así que es
+construible — no se descartó por no poder):
+
+1. Deshabilitar el billing **apaga el proyecto entero**. Para una pieza de portfolio en
+   búsqueda laboral, que un reclutador entre y encuentre el servicio muerto es peor que
+   pagar unos dólares. La reactivación además es manual.
+2. **Dispara TARDE.** Los datos de facturación de GCP no son en tiempo real: se
+   actualizan cada varias horas. El kill-switch no ve el gasto cuando ocurre, lo ve
+   después. No es un tope real-time, es un freno de mano con retraso — se puede pasar
+   del monto igual.
+3. Es un mecanismo cuyo **modo de falla es peor que el riesgo que cubre**: se dispara
+   solo, tarde, y deja el portfolio caído sin intervención humana. Contra un gasto real
+   de ~USD 0,01/mes y tráfico de usuarios reales igual a cero (medido el 2026-08-13 en
+   los logs: los únicos hits a `/ask` en 7 días eran pruebas propias), la protección es
+   más peligrosa que la amenaza.
+
+Revisar esta decisión si alguna vez hay tráfico real sostenido. Hoy no lo hay.
 
 ### Cuál es el tope de daño real
 
 No es el rate limit —es por IP y se esquiva con IPs distintas—: es **`maxScale=1`**.
-Con una sola instancia, el peor caso es "lento para todos", no "carísimo". El free tier
+Con una sola instancia, el peor caso es "lento para todos", no "carísimo".
+
+Y se puede poner número: una instancia de 2 vCPU + 4 GiB saturada las 24 h en
+`southamerica-east1` (Tier 2) ronda los **USD 0,29/hora ≈ USD 7/día**. Ese es el techo
+*de velocidad* de gasto, y existe únicamente porque `maxScale=1` impide levantar una
+segunda instancia: con el default de Cloud Run (100) se multiplica por cien. Con la
+alerta en 50 % de USD 1,30, una saturación así manda mail en ~2 h. ⚠️ Las tarifas de
+Tier 2 acá están de memoria, sin verificar contra la página de precios — sirven para el
+orden de magnitud, no para presupuestar.
+
+El free tier
 de Cloud Run (180.000 vCPU-s/mes ÷ 2 vCPU = 90.000 s de instancia) alcanza para unas
 **6.500 preguntas mensuales** a ~13 s cada una. Ver §"Escalado: `maxScale=1` NO es
 arbitrario" — ese valor sostiene dos invariantes a la vez: el rate limit y el costo.
